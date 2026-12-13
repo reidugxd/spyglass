@@ -228,3 +228,43 @@ mod tests {
         assert_eq!(left, 0, "in-flight bytes return to zero");
     }
 }
+
+#[cfg(all(test, windows))]
+mod memory_accounting {
+    use super::*;
+    use crate::winutil::working_set_bytes;
+    use windows::core::GUID;
+
+    /// How much real memory a queue filled to its budget takes compared with the budget (the
+    /// footprint counts the struct and the payload, not allocator overhead or list blocks).
+    #[test]
+    #[ignore = "measurement: run with --release --ignored --nocapture"]
+    fn real_memory_versus_budget() {
+        for payload in [24usize, 64, 128, 256] {
+            let budget = 64 * 1024 * 1024;
+            let (tx, rx) = event_queue(budget);
+            let before = working_set_bytes().unwrap().0;
+            let mut n = 0u64;
+            loop {
+                let mut e = OwnedEvent::synthetic(GUID::from_u128(1), 1, 0, 1, 1, 1);
+                e.user_data = vec![7u8; payload];
+                if tx.try_send(e).is_err() {
+                    break;
+                }
+                n += 1;
+            }
+            let after = working_set_bytes().unwrap().0;
+            let real = after.saturating_sub(before);
+            println!(
+                "payload {payload:>4} B: {n:>8} events queued, accounted {:.1} MB, real growth {:.1} MB (x{:.2}), {:.0} B/event real vs {:.0} accounted",
+                rx.queued_bytes() as f64 / 1048576.0,
+                real as f64 / 1048576.0,
+                real as f64 / rx.queued_bytes() as f64,
+                real as f64 / n as f64,
+                rx.queued_bytes() as f64 / n as f64
+            );
+            drop(rx);
+            drop(tx);
+        }
+    }
+}

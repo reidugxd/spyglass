@@ -110,6 +110,8 @@ impl Default for WorkerConfig {
 #[derive(Debug, Clone, Default)]
 pub struct WorkerStats {
     pub received: u64,
+    /// When the first event reached the decode thread (for the startup breakdown in `--stats`).
+    pub first_event_at: Option<Instant>,
     /// Largest number of events seen waiting in the queue when the decode thread took one.
     pub peak_queue: usize,
     /// Events skipped BEFORE TDH decoding because their (known) process is not selected.
@@ -430,6 +432,7 @@ pub fn run(rx: &EventReceiver, worker: &mut Worker, sink: &mut dyn Sink) {
     loop {
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(ev) => {
+                worker.stats.first_event_at.get_or_insert_with(Instant::now);
                 worker.stats.peak_queue = worker.stats.peak_queue.max(rx.len() + 1);
                 worker.handle(&ev, &mut |o| sink.emit(o));
             }

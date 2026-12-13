@@ -5,7 +5,7 @@
 
 ## 0. Current state (this repo copy is the only copy; read this first)
 
-M0-M3 are done and committed; M4 is next. Where this file still describes the plan, section 7 marks
+M0-M5 are done (M5 is the working tree until the owner commits it); M6 (the live TUI) is next. Where this file still describes the plan, section 7 marks
 what was finished and where reality differed. Evidence, numbers and raw observations are in
 `docs/ETW-NOTES.md` (the source of truth for anything about ETW behaviour on this machine).
 
@@ -48,6 +48,22 @@ Reality that differs from, or adds to, the original plan:
   never are; an OperationEnd that completes a pending Create never is; a `Close`/`CloseKey` is not decoded but still evicts its
   entry from a raw pointer peek, because it can be logged under another PID, e.g. System). The file/registry tables therefore
   learn only from selected processes.
+- **M5 measured (docs/BENCHMARKS.md is the source of truth; every number there comes from `bench/bench.ps1` logs):**
+  cold start `spyglass -d 0` median 91.6 ms / p95 122.6 ms (goal <100 ms: met by the median, not the tail; the process snapshot is ~39 ms of it);
+  time to the first event 1.0-2.0 s (ETW 1 s flush timer, not spyglass). Tracing a `cargo build --release` changes its wall time by -0.1..+3.3 %
+  (spyglass workspace, 30.6 s) and +0.1..+1.3 % (ripgrep, 17.1 s): within noise; 0 channel drops, 0 ETW lost in every build run.
+  **RAM against the <15 MB target (two numbers, target NOT changed): idle median 18.0 MB peak (14.2-24.3), typical 19.2 MB (16.7-22.6) at an
+  ambient 11-30k events/s on this machine (7-8 MB at exit); stress peak 30-44 MB; synthetic bursts 43-97 MB.** The target is not met here.
+- **Open items found by M5 (not fixed, do not forget them):** (1) soak 1 had one external burst (~10 s) that exhausted the 64 MB budget
+  (2.9M events dropped, 25 %) and peaked the working set at 326.8 MB; the queue explains only ~75 MB of it (its accounting is accurate:
+  x1.07-1.17), ~250 MB is unexplained and was not reproducible (not in soak 2, not in synthetic bursts up to ~220k events/s). (2) Memory still
+  grows ~1.3 MB/min between minutes 5 and 10 of a soak (the `FileKey` map fills toward its 50k cap; 20k entries, 27k interned strings, after
+  10 min); bounded, but the plateau was not measured and may sit above the 15 MB target; a smaller `FileKey` cap would trade RAM for the
+  resolution of files opened before the trace. (3) Idle RAM peak is 18.0 MB now against 12.6-14.1 MB in M4: M4 was measured at 4-6k events/s ambient, M5 at 11-30k (the peak follows the ambient event rate, set by queued bursts); not yet profiled further. (4) The owner reviews pretty mode on a real console and sends feedback before M6.
+- **Bench tooling:** `bench/bench.ps1` (elevated; sections cold, stress, burst, rest, build, soak) writes only scrubbed summaries to
+  `bench/results/<date>/`; raw JSONL traces live in `%TEMP%\spyglass-bench`, are deleted after extraction and must NEVER be committed
+  (`.gitignore` covers `bench/results/**/*.jsonl`). It stops spyglass through the hidden `--stop-file <FILE>` flag (no console tricks).
+  `Start-Process -Verb RunAs` from an agent needs the UAC prompt answered: a launch that blocks for minutes did NOT start anything.
 - **PowerShell corrupts non-ASCII when piping, in 5.1 AND in 7** (the console code page decodes spyglass' UTF-8); see README for the
   exact settings. Pretty mode on a live console was not tested by Claude (the owner reviews it).
 
@@ -124,6 +140,16 @@ spyglass --proc setup.exe --duration 60 --output install-trace.jsonl
    machine (section 5.4). Several values in this file come from memory and are
    marked "verify".
 
+## Token efficiency
+- Run tests with `cargo test -q`; show me only failures and the summary line.
+- Repeat the full suite 3 times (not 10 or 15) unless a test is suspected flaky.
+- Benchmark and soak scripts write to files; read and report only summaries and medians.
+- Don't print whole files or long logs; summarize them and quote only the relevant lines.
+- Run /code-review only at the end of milestones that touch etw-core or the pipeline
+  (skip it for M5).
+- I /clear between milestones: CLAUDE.md and docs/ must hold everything needed to
+  resume, so update them before saying a milestone is done.
+
 ## 4. Workspace layout
 
 ```
@@ -131,7 +157,8 @@ spyglass/
 ├── Cargo.toml                 # [workspace], shared deps, release profile (panic stays "unwind")
 ├── rust-toolchain.toml        # 1.98.1, x86_64-pc-windows-msvc
 ├── CLAUDE.md  README.md
-├── docs/ARCHITECTURE.md  docs/ETW-NOTES.md   # docs/BENCHMARKS.md arrives with M5
+├── docs/ARCHITECTURE.md  docs/ETW-NOTES.md  docs/BENCHMARKS.md
+├── bench/                     # bench.ps1 + README + results/<date>/ (scrubbed summaries only)
 ├── crates/
 │   ├── etw-core/              # REUSABLE, knows nothing about "spyglass"; ALL FFI lives here
 │   │   └── src/ lib.rs error.rs elevation.rs (is_elevated, current_user_sid)
@@ -144,7 +171,8 @@ spyglass/
 │   │   ├── src/ model.rs filter.rs pipeline.rs (Worker, run)
 │   │   │        state/{capped,process,file,registry}.rs   # bounded tables, tombstones
 │   │   │        normalize/{process,file,registry,status}.rs
-│   │   └── tests/ pipeline_e2e file_e2e registry_e2e (real TDH, no admin)
+│   │   └── tests/ pipeline_e2e file_e2e registry_e2e prefilter_e2e (real TDH, no admin)
+│   │              decode_ceiling (#[ignore], synthetic release ceiling)
 │   │              live_admin live_files live_registry (#[ignore], admin)
 │   ├── tracer-cli/            # binary `spyglass` (main.rs, output.rs)
 │   └── tracer-tui/            # (Milestone 6) not created yet
@@ -337,7 +365,7 @@ spyglass [OPTIONS]
       --raw                  debug: dump every event with its decoded TDH properties
   -d, --duration <SECS>      stop automatically
       --stats                counters at exit: ETW lost, queue peak, decode us/event, tables, memory
-  hidden: --debug-panic, --file-filter <full|no-status|none>, --channel-capacity <MB>, --reg-data
+  hidden: --debug-panic, --file-filter <full|no-status|none>, --channel-capacity <MB>, --stop-file <FILE>, --reg-data
 ```
 
 A filter expression language is post-MVP.
@@ -404,14 +432,12 @@ the key, all with `HKCU\...` paths. Value data is not available on this build (s
 `--path`, `--output`, pretty output with colors and `--all`, `--stats` with decode us/event and memory, closed-pipe exit 0.
 Acceptance: `spyglass -p notepad.exe -o file --json | jq .` works end to end (verified literally, Windows PowerShell 5.1).
 
-**M5 - Benchmark and README.** Release build. **Report RAM as two numbers: idle/typical (against the <15 MB target) and the
-stress peak; never tune the target to fit the result** (M4 measured idle 12.6-14.1 MB peak, typical 15.4-19.5 MB peak, stress 35-44 MB). Trace while running `cargo build --release` on a large crate. Record
-events/sec, ETW lost, channel drops, decode us/event, peak working set (`GetProcessMemoryInfo`) and cold-start time
-in `docs/BENCHMARKS.md`. README gets a GIF/asciinema placeholder, an honest comparison with Procmon, and limitations
-(observation only, ETW latency, unresolved pre-existing keys, no registry data on this build, can be blinded by
-admin-level malware as shown at Black Hat EU 2021).
+**M5 - Benchmark and README: DONE.** `bench/` driver, `docs/BENCHMARKS.md` (method, machine, commands, all numbers from retained
+logs, what was not measured), README with the Procmon comparison (qualitative: Procmon is not installed here) and the limitations, a
+demo-GIF placeholder (OBS or ScreenToGif), `--stats` startup stages, synthetic decode ceiling (442k/390k events/s release), CI release
+build step. Findings and open items: section 0. RAM is reported as two numbers and the 15 MB target was NOT tuned to fit.
 
-**M6 - Live TUI ("the reel view").** Build a ratatui live stream with color per kind, a "top processes / top paths"
+**M6 - Live TUI ("the reel view"): NEXT.** Build a ratatui live stream with color per kind, a "top processes / top paths"
 side panel, events/sec sparkline, pause/scroll, an inline filter box, and keyboard-first controls. It must stay
 smooth at more than 10k events/sec. Render at a fixed rate (e.g. 30 fps) from a bounded buffer, and never render
 once per event.

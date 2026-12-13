@@ -107,6 +107,11 @@ struct Cli {
     #[arg(long, hide = true, default_value_t = DEFAULT_QUEUE_MB, value_name = "MB", value_parser = parse_queue_mb)]
     channel_capacity: usize,
 
+    /// Measurement aid: stop gracefully (stats printed) as soon as this file exists. The benchmark
+    /// scripts use it instead of injecting Ctrl+C into a hidden console.
+    #[arg(long, hide = true, value_name = "FILE")]
+    stop_file: Option<PathBuf>,
+
     /// Hidden: decode registry value data. The kernel supplies no value data on this Windows build,
     /// so using it only prints a warning (the decoder is kept for builds that do supply data).
     /// Data would be opt-in anyway: traces and screen recordings can leak secrets.
@@ -181,6 +186,7 @@ fn run_cli() -> Result<ExitCode> {
         .with_writer(std::io::stderr)
         .init();
     let cli = Cli::parse();
+    let t_main = Instant::now();
 
     if !elevation::is_elevated()? {
         eprintln!(
@@ -230,6 +236,7 @@ fn run_cli() -> Result<ExitCode> {
     };
     let (mut trace, rx) = LiveTrace::start_streaming(&cfg, &providers, &stream)?;
     let started = Instant::now();
+    let session_ready = started.duration_since(t_main);
     eprintln!("spyglass: session '{SESSION_NAME}' running (Ctrl+C to stop)");
 
     if cli.debug_panic {
@@ -250,6 +257,7 @@ fn run_cli() -> Result<ExitCode> {
         .seed(snapshot_processes().context("process snapshot")?);
 
     let stdout_is_tty = std::io::stdout().is_terminal();
+    let snapshot_done = t_main.elapsed();
     let format = if cli.json || cli.output.is_some() || !stdout_is_tty {
         Format::Json
     } else {
@@ -298,7 +306,10 @@ fn run_cli() -> Result<ExitCode> {
         .context("spawning the decode thread")?;
 
     let deadline = cli.duration.map(|s| started + Duration::from_secs(s));
-    while !console::shutdown_requested() && deadline.is_none_or(|d| Instant::now() < d) {
+    while !console::shutdown_requested()
+        && deadline.is_none_or(|d| Instant::now() < d)
+        && !cli.stop_file.as_deref().is_some_and(|f| f.exists())
+    {
         if decode.is_finished() {
             anyhow::bail!("the decode thread stopped unexpectedly (see the panic message above)");
         }
@@ -319,6 +330,18 @@ fn run_cli() -> Result<ExitCode> {
     let elapsed = started.elapsed().as_secs_f64();
 
     if cli.stats {
+        let first_event = worker_stats
+            .first_event_at
+            .map(|t| t.duration_since(t_main));
+        eprintln!(
+            "startup (from main): session_ready={:.1} ms snapshot_done={:.1} ms first_event={}",
+            session_ready.as_secs_f64() * 1000.0,
+            snapshot_done.as_secs_f64() * 1000.0,
+            first_event.map_or("none".to_owned(), |d| format!(
+                "{:.1} ms",
+                d.as_secs_f64() * 1000.0
+            ))
+        );
         print_stats(&report.counts, report.etw, &worker_stats, hidden, elapsed);
     }
     if output_failed {
@@ -541,6 +564,23 @@ mod tests {
         assert_eq!(cli.ops, [OpKind::Proc, OpKind::Image]);
         assert!(cli.json && cli.raw);
         assert_eq!(cli.duration, Some(5));
+    }
+
+    #[test]
+    fn stop_file_is_hidden_and_parses() {
+        use clap::CommandFactory;
+        let cli = Cli::parse_from(["spyglass", "--stop-file", "x.flag"]);
+        assert_eq!(
+            cli.stop_file.as_deref(),
+            Some(std::path::Path::new("x.flag"))
+        );
+        let cmd = Cli::command();
+        assert!(
+            cmd.get_arguments()
+                .find(|a| a.get_id() == "stop_file")
+                .unwrap()
+                .is_hide_set()
+        );
     }
 
     #[test]

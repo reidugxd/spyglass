@@ -1,3 +1,6 @@
 /target
 *.jsonl
 .claude/settings.local.json
+bench/results/**/*.jsonl
+bench/scratch/
+bench/results/**/.done-*

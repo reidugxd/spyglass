@@ -8,19 +8,24 @@ use std::time::{Duration, Instant};
 const TOMBSTONE_TTL: Duration = Duration::from_secs(10);
 const TOMBSTONE_CAP: usize = 10_000;
 
-/// Shares one allocation between equal paths. Strings nobody else references are swept.
+/// Shares one allocation between equal paths. Strings nobody else references are swept whenever the
+/// set has doubled since the last sweep, so its size stays proportional to the strings in use (not to
+/// the table cap).
 #[derive(Debug, Default)]
 pub(crate) struct Interner {
     set: HashSet<Arc<str>>,
-    since_sweep: usize,
-    sweep_every: usize,
+    /// Sweep when the set grows beyond this many strings.
+    sweep_at: usize,
 }
 
+/// Smallest set that is worth sweeping.
+const MIN_SWEEP: usize = 128;
+
 impl Interner {
-    pub(crate) fn new(sweep_every: usize) -> Self {
+    pub(crate) fn new(_cap: usize) -> Self {
         Self {
-            sweep_every: sweep_every.max(64),
-            ..Self::default()
+            set: HashSet::new(),
+            sweep_at: MIN_SWEEP,
         }
     }
 
@@ -30,10 +35,10 @@ impl Interner {
         }
         let a: Arc<str> = Arc::from(s);
         self.set.insert(Arc::clone(&a));
-        self.since_sweep += 1;
-        if self.since_sweep >= self.sweep_every {
+        if self.set.len() > self.sweep_at {
             self.set.retain(|a| Arc::strong_count(a) > 1);
-            self.since_sweep = 0;
+            self.set.shrink_to_fit();
+            self.sweep_at = (self.set.len() * 2).max(MIN_SWEEP);
         }
         a
     }
@@ -42,8 +47,6 @@ impl Interner {
         self.set.len()
     }
 }
-
-// ---------------------------------------------------------------- capped map
 
 /// Map that evicts its oldest-inserted entry once `cap` is exceeded.
 #[derive(Debug)]
@@ -73,10 +76,13 @@ impl<V> Capped<V> {
         while self.map.len() > self.cap {
             self.evict_one();
         }
-        if self.order.len() > 4 * self.cap + 16 {
+        // The eviction queue holds one entry per insert; drop the stale ones as soon as they
+        // outnumber the live ones (not only at the cap), so memory follows the live entries.
+        if self.order.len() > 2 * self.map.len() + 1024 {
             let map = &self.map;
             self.order
                 .retain(|(k, s)| map.get(k).is_some_and(|(_, cur)| cur == s));
+            self.order.shrink_to(self.order.len() * 2);
         }
     }
 
@@ -100,6 +106,12 @@ impl<V> Capped<V> {
 
     pub(crate) fn len(&self) -> usize {
         self.map.len()
+    }
+
+    /// Entries in the eviction queue, live and stale (for tests).
+    #[cfg(test)]
+    pub(crate) fn queue_len(&self) -> usize {
+        self.order.len()
     }
 }
 
@@ -154,5 +166,51 @@ impl Tombstones {
 
     pub(crate) fn len(&self) -> usize {
         self.map.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eviction_queue_stays_proportional_to_live_entries_not_to_the_cap() {
+        // A huge cap, a handful of live keys rewritten over and over: the stale queue entries must be
+        // compacted long before they reach 4 x cap.
+        let mut m: Capped<u32> = Capped::new(50_000);
+        for i in 0..200_000u64 {
+            m.insert(i % 10, i as u32);
+        }
+        assert_eq!(m.len(), 10);
+        assert!(
+            m.queue_len() <= 2 * 10 + 1024 + 1,
+            "queue_len={}",
+            m.queue_len()
+        );
+    }
+
+    #[test]
+    fn eviction_order_survives_compaction() {
+        let mut m: Capped<u64> = Capped::new(3);
+        for i in 0..5_000u64 {
+            m.insert(i, i);
+        }
+        assert_eq!(m.len(), 3);
+        assert!(m.get(4_999).is_some() && m.get(4_997).is_some() && m.get(4_996).is_none());
+    }
+
+    #[test]
+    fn interner_stays_proportional_to_the_strings_in_use() {
+        let mut i = Interner::new(50_000);
+        let keep: Vec<Arc<str>> = (0..10).map(|n| i.intern(&format!("keep{n}"))).collect();
+        for n in 0..50_000 {
+            i.intern(&format!("transient{n}")); // nobody keeps these
+        }
+        assert!(i.len() <= 2 * (10 + 128) + 128, "interned={}", i.len());
+        assert_eq!(keep.len(), 10);
+        assert!(
+            Arc::ptr_eq(&i.intern("keep3"), &keep[3]),
+            "strings still in use keep their identity"
+        );
     }
 }

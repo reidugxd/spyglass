@@ -253,6 +253,12 @@ pub fn schema_from_manifest(provider: &GUID, desc: &EVENT_DESCRIPTOR) -> Result<
     parse_schema(&buf)
 }
 
+/// An event descriptor as found in a manifest, for code (tests, benches) that builds synthetic
+/// events without depending on the `windows` crate.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct PublicDescriptor(pub EVENT_DESCRIPTOR);
+
 /// All event descriptors a provider manifest declares.
 pub fn manifest_events(provider: &GUID) -> Result<Vec<EVENT_DESCRIPTOR>, TdhError> {
     const API: &str = "TdhEnumerateManifestProviderEvents";

@@ -1,0 +1,17 @@
+﻿spyglass: session 'Spyglass-Trace' running (Ctrl+C to stop)
+startup (from main): session_ready=1.3 ms snapshot_done=46.5 ms first_event=1001.1 ms
+--- stats (10.5 s) ---
+Kernel-Process          66
+Kernel-File              0
+Kernel-Registry    2219884
+other                    0
+total              2219950  (211859 events/s)
+ETW lost: events=0 realtime_buffers=0 log_buffers=0
+channel: forwarded=2219882 dropped=0 self-excluded=68 peak_queue=244617 peak_queue_mb=41.8
+decode: received=2219882 skipped_prefilter=0 fast_closes=0 decoded=2219882 no_schema=0 errors=0 undecoded_trailing=0 emitted=1413938 filtered_out=0 hidden_by_default=0 busy=6.57s (2.96 us/event)
+file: op_end_skipped=0 objects: added=0 closed=0 forgotten=0 | tables: objects=0 (peak 0) keys=0 tombstones=0 pending=0 interned=0 evictions=0
+registry keys: added=767954 closed=767413 | tables: keys=541 (peak 677) tombstones=153 interned=75 evictions=0
+schema cache: hits=2219875 misses=7 failures=0
+memory: working_set=10.2 MB peak_working_set=60.3 MB (this process, at exit)
+callback panics caught: 0
+

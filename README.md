@@ -1,52 +1,107 @@
 # Spyglass
 
-A driverless ETW system tracer for Windows, written in Rust. Observation only.
-Status: **M4** (process, image, file and registry events; filters before decoding; `--children`, `--path`, `--output`). See `CLAUDE.md` for the roadmap.
+A driverless system tracer for Windows, written in Rust. It shows, live, what a program does: the files it opens, creates, reads,
+writes, renames and deletes, the registry keys it opens, creates, sets and deletes, the processes it starts and the DLLs it loads.
+It uses only ETW (Event Tracing for Windows) real-time sessions: no kernel driver to load, nothing to sign. **Observation only**: ETW
+cannot block anything and Spyglass does not pretend otherwise.
+
+Status: **M5** done (processes, images, files and registry; filters applied before decoding; `--children`, `--path`, `--output`;
+measured in `docs/BENCHMARKS.md`). The live TUI ("reel view") is milestone M6. Project brief and current state: `CLAUDE.md`.
+
+> **Demo:** _placeholder - record a short GIF of `spyglass -p notepad.exe -o file` in Windows Terminal and save it as `docs/demo.gif`.
+> [OBS Studio](https://obsproject.com/) (window capture, then convert) or [ScreenToGif](https://www.screentogif.com/) both work; keep it
+> under ~10 s and 100 columns wide so the aligned, colored output is readable._
+
+## Quick start
 
 ```powershell
-# elevated (Administrator) terminal
-cargo build
-.\target\debug\spyglass.exe -p notepad.exe -o proc,image --json | jq .
-.\target\debug\spyglass.exe -o file -p setup.exe --json | jq .
-.\target\debug\spyglass.exe --duration 10 --stats
-.\target\debug\spyglass.exe --raw -o proc -p notepad.exe     # debug: decoded TDH properties
-```
-
-Tests that need no elevation run with `cargo test --workspace`. The live ETW tests need an admin terminal:
-
-```powershell
-cargo test -p tracer-engine --test live_admin --test live_files -- --ignored --nocapture --test-threads=1
-```
-
-## Registry value data
-
-`-o reg` shows registry keys and values (name, type and size) but not the data written: on the Windows build this was developed on the
-kernel does not supply the data bytes at all (see `docs/ETW-NOTES.md`). A hidden `--reg-data` flag exists for builds that do; using it
-here prints a warning. Data would be opt-in anyway, because traces, saved `.jsonl` files and screen recordings can leak secrets.
-
-## Usage notes
-
-```powershell
-spyglass -p notepad.exe -o file --json | jq .          # JSONL (default when stdout is not a terminal)
-spyglass -p cmd.exe --children -o proc,file            # also the child processes
-spyglass -o file --path discord                        # only events whose path contains "discord"
-spyglass -o reg,file --output trace.jsonl -d 60        # JSONL to a file
-spyglass --stats                                       # counters at exit (events/s, drops, decode us/event, memory)
+cargo build --release
+# from an ELEVATED (Administrator) terminal - kernel ETW providers need it:
+.\target\release\spyglass.exe -p notepad.exe -o file --json | jq .      # JSONL (default when stdout is not a terminal)
+.\target\release\spyglass.exe -p cmd.exe --children -o proc,file        # also the child processes
+.\target\release\spyglass.exe -o file --path discord                    # only events whose path contains "discord"
+.\target\release\spyglass.exe -o reg,file --output trace.jsonl -d 60    # JSONL to a file for 60 s
+.\target\release\spyglass.exe --stats -d 10                             # counters at exit (events/s, drops, decode us/event, memory)
 ```
 
 - On a terminal the output is aligned and colored by kind; failures show their status name. Successful `OpenKey` events are hidden there
   (they are most of the registry traffic): `--all` shows them. JSON output is always complete.
-- `-p` is applied BEFORE decoding: events of other (known) processes cost almost nothing.
-- **Non-ASCII paths through a PowerShell pipe (both versions corrupt them by default).** Spyglass writes UTF-8. PowerShell decodes the
-  output of a native command with `[Console]::OutputEncoding` (the console code page, e.g. ibm850) and re-encodes it for the next command
-  with `$OutputEncoding`. Measured with `C:\Temp\încercare-ș.txt | jq`:
+- `-p` (a name, case-insensitive, or a PID) is applied BEFORE decoding: events of other, known processes cost almost nothing.
+- A provider is enabled in the ETW session only if its op is listed in `-o` (`proc,image,file,reg`; Kernel-Process is always on because its
+  Start events name the process of every other event).
+- Exit codes: 0 ok, 1 error (also when the session is stopped by someone else, or an output write fails), 2 not elevated, 101 panic.
+  Closing stdout (`| head`, `jq` exits) is a normal stop.
+- The ETW session (`Spyglass-Trace`) is always stopped on exit, Ctrl+C, console close and panic. `logman query -ets` shows nothing afterwards.
 
-  | | defaults | only `[Console]::OutputEncoding` = UTF-8 | both = UTF-8 |
-  |---|---|---|---|
-  | PowerShell 7.7.1 | corrupted (`├«ncercare-╚Ö`) | **correct** | correct |
-  | Windows PowerShell 5.1 | corrupted (`??ncercare-??`) | still corrupted (`?ncercare-?`) | **correct** |
+## What it is compared with Procmon (honest)
 
-  So run `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)` first in PowerShell 7, and
-  `[Console]::OutputEncoding = $OutputEncoding = [Text.UTF8Encoding]::new($false)` in 5.1 (in 5.1 `$OutputEncoding` defaults to ASCII).
-  `--output FILE` is byte-exact UTF-8 and needs none of this.
-- `jq` is not installed by Spyglass (`winget install jqlang.jq`).
+Sysinternals Process Monitor is the reference tool and does things Spyglass does not. Procmon is NOT installed on the development machine, so
+nothing below about Procmon is a measurement; it is a description of design differences.
+
+| | Spyglass | Process Monitor |
+|---|---|---|
+| mechanism | ETW real-time session, no driver | its own signed minifilter/registry-callback driver |
+| output | headless-first JSONL, pipes to `jq`, CI-friendly; aligned colored lines on a TTY | GUI, rich filtering, saved logs |
+| filtering | at capture: provider/keyword/event-id at the source, process filter before decoding | in the tool |
+| blocking | no (observation only) | no (observation only) |
+| size | one ~1.2 MB executable | GUI application |
+| file / registry coverage | a narrow set: open/create (with NTSTATUS), read, write, rename, delete; registry create/open/set/delete (no queries, no enumeration) | a much wider set of operations, with a result for each |
+| registry data | **not available on this Windows build** (the kernel supplies none through ETW); only value type and size | shows value data |
+| call stacks, network, thread profiling, boot logging | not implemented | yes |
+| objects opened before tracing | a file or key opened before the trace is not named by any later event: reported `unresolved` | names resolved by the driver |
+
+Choose Procmon for deep interactive investigation; choose Spyglass when you want a scriptable, driverless, low-overhead stream
+of what a program touches. Numbers for Spyglass are in `docs/BENCHMARKS.md` (one machine, one workload shape).
+
+## Limitations
+
+- **Observation only.** ETW cannot block or modify operations.
+- **ETW latency and ordering.** ETW delivers events in batches (flush timer 1 s; the first event arrives about 1-2 s after start) and can
+  deliver events from different CPU buffers out of order. File creates are completed when their `OperationEnd` arrives (or after 5 s with
+  `status: null`), so the stream is NOT strictly ordered by `ts`: sort if you need an order.
+- **Pre-existing objects are unresolved.** A file or registry key opened before the trace started is never named by a later event: such
+  events show `unresolved: true` with the raw object, never a guessed path. A rundown that would fix this is the top item of the post-MVP backlog.
+- **No registry value data** on the Windows build this was developed on (also not at verbose level); a hidden `--reg-data` exists for builds
+  that supply it and prints a warning here.
+- **Bursts beyond the queue budget** (64 MB of copied events in flight) are dropped and counted (`--stats`), never silently. In the measured
+  workloads no event was dropped (see BENCHMARKS.md).
+- **Windows build specific.** The decoder follows the provider manifests of this machine (Windows 11 build 26300); other builds can differ.
+- **Scope.** At most 64 concurrent ETW sessions on Windows; no network provider, no stacks yet.
+- **Can be blinded.** Like any ETW-based tool it can be defeated by admin-level malware that tampers with ETW (shown at Black Hat EU 2021).
+- **Pretty mode** is covered by unit tests; how it looks on a live console is being reviewed by the project owner and it is not part of the automated benchmarks.
+
+## Non-ASCII paths through a PowerShell pipe
+
+Spyglass writes UTF-8. PowerShell decodes the output of a native command with `[Console]::OutputEncoding` (the console code page, e.g.
+ibm850) and re-encodes it for the next command with `$OutputEncoding`, so BOTH versions corrupt non-ASCII by default. Measured with
+`C:\Temp\încercare-ș.txt | jq`:
+
+| | defaults | only `[Console]::OutputEncoding` = UTF-8 | both = UTF-8 |
+|---|---|---|---|
+| PowerShell 7.7.1 | corrupted (`├«ncercare-╚Ö`) | **correct** | correct |
+| Windows PowerShell 5.1 | corrupted (`??ncercare-??`) | still corrupted (`?ncercare-?`) | **correct** |
+
+Run `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)` first in PowerShell 7, and
+`[Console]::OutputEncoding = $OutputEncoding = [Text.UTF8Encoding]::new($false)` in 5.1. `--output FILE` is byte-exact UTF-8 and needs none
+of this. `jq` is not installed by Spyglass (`winget install jqlang.jq`).
+
+## Registry value data
+
+`-o reg` shows keys and values (name, type, size) but not the data written: on this Windows build the kernel does not supply the data
+bytes. Data would be opt-in anyway: traces, saved `.jsonl` files and screen recordings can leak secrets (passwords, tokens, license keys
+written to the registry). Never commit or share a raw trace.
+
+## Development
+
+```powershell
+cargo test -q                      # no elevation needed (unit tests and end-to-end tests through the real TDH)
+cargo clippy --workspace --all-targets -- -D warnings
+# elevated (Administrator) terminal - live ETW tests are #[ignore]d:
+cargo test -q -p tracer-engine --test live_admin --test live_files --test live_registry -- --ignored --test-threads=1
+# synthetic decode ceiling (release):
+cargo test -q --release -p tracer-engine --test decode_ceiling -- --ignored --nocapture
+# benchmarks (elevated): see bench\README.md
+```
+
+Documents: `CLAUDE.md` (brief and current state), `docs/ARCHITECTURE.md`, `docs/ETW-NOTES.md` (what was observed on this machine, with
+numbers), `docs/BENCHMARKS.md`.
