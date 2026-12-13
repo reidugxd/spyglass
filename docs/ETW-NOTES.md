@@ -243,3 +243,32 @@ build) cannot keep up and the bounded channel drops 6-17 % of the forwarded even
 lost nothing. Everything is decoded even when `-p` matches nothing, because the process filter currently runs after normalization.
 **Pushing the process filter before decoding (CLAUDE.md 5.8, milestone M4) is the fix**: registry and file events of other processes need
 no table state. Release-build numbers belong to M5; none of this is a claim about the release build.
+
+
+## M3 follow-up: release-build registry stress (2026-12-13)
+
+Same workload as the debug table above (a PowerShell loop reading the registry as fast as it can, an extreme case), release build
+(`cargo build --release`, fat LTO), 10 s per run, 2 runs per row; "decode" is the measured time inside `Worker::handle` per event
+(TDH decode + normalize + filter), CPU is the whole spyglass process (callback + decode + output).
+
+| variant | registry events/s | decode us/event | CPU / 10 s | peak RAM | channel drops (of forwarded) | peak queue |
+|---|---|---|---|---|---|---|
+| `-o reg` (prints JSON, ~75-99 MB out) cap 65 536 | 58 328 / 55 258 | 3.87 / 3.90 | 2.00 / 2.06 s | 37.8 / 40.2 MB | 104 190 (17.3 %) / 75 336 (13.2 %) | n/a |
+| `-o reg -p __none__` cap 65 536 | 58 707 / 60 588 | 2.01 / 1.99 | 1.13 / 1.23 s | 36.7 / 41.7 MB | 39 265 (6.6 %) / 126 763 (20.5 %) | n/a |
+| `-o reg -p __none__` cap 65 536 (second set) | 60 154 / 65 393 | 2.13 / 1.73 | 1.39 / 1.13 s | 37.2 / 41.7 MB | 74 540 (12.1 %) / 78 988 (12.0 %) | 65 537 (= cap) |
+| `-o reg -p __none__` cap 1 048 576 | 64 866 / 57 173 | 1.74 / 1.94 | 1.25 / 1.33 s | 149.2 / 145.0 MB | 0 / 0 | 137 311 / 111 555 |
+| `-o reg` (prints) cap 1 048 576 | 62 864 / 54 536 | 2.91 / 3.94 | 2.13 / 2.42 s | 148.1 / 143.5 MB | 0 / 0 | 141 838 / 105 073 |
+
+ETW itself lost 0 events in every run.
+
+What this shows (and what it does not):
+- The decode thread is NOT the bottleneck: it is busy 1.0-2.3 s of 10 s (10-23 %), i.e. it could handle roughly 250-500k events/s
+  in the release build against the observed 55-65k/s. The debug build needed about 12 us/event; release needs 2-4.
+- The drops come from BURSTS: ETW hands events to the consumer in clumps (per-CPU buffers are merged in timestamp order), the queue
+  peaks at 105k-142k events (about twice the 65 536-slot channel) and the `try_send` of the callback fails during the burst even
+  though the consumer is mostly idle. With capacity 1 048 576 there were 0 drops in 4 of 4 runs.
+- A big `bounded` crossbeam channel is not free: it allocates its slots up front, so RAM went from about 40 MB to about 145-149 MB
+  with 1 048 576 slots. The capacity must therefore come from a structure that allocates on demand (unbounded queue with an
+  in-flight budget), not from a larger bounded channel.
+- Printing costs about 2 us/event more (JSON serialization + output) and 0.7-1 s of CPU per 10 s at this rate.
+- Not measured: a real `cargo build` workload (M5), other event mixes, longer runs.

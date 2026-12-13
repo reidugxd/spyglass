@@ -104,6 +104,10 @@ impl Default for WorkerConfig {
 #[derive(Debug, Clone, Default)]
 pub struct WorkerStats {
     pub received: u64,
+    /// Largest number of events seen waiting in the channel when the decode thread took one.
+    pub peak_queue: usize,
+    /// Total time spent inside `Worker::handle` (TDH decode + normalize + filter), in nanoseconds.
+    pub busy_ns: u64,
     pub decoded: u64,
     pub no_schema: u64,
     pub decode_errors: u64,
@@ -143,6 +147,17 @@ pub fn provider_short_name(g: &etw_core::GUID) -> &'static str {
     }
 }
 
+impl WorkerStats {
+    /// Average time per handled event in microseconds (decode + normalize + filter).
+    pub fn busy_us_per_event(&self) -> f64 {
+        if self.received == 0 {
+            0.0
+        } else {
+            self.busy_ns as f64 / 1000.0 / self.received as f64
+        }
+    }
+}
+
 impl Worker {
     pub fn new(cfg: WorkerConfig, state: State) -> Self {
         Self {
@@ -164,6 +179,12 @@ impl Worker {
     }
 
     pub fn handle(&mut self, ev: &OwnedEvent, out: &mut dyn FnMut(Output)) {
+        let started = Instant::now();
+        self.handle_inner(ev, out);
+        self.stats.busy_ns += u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    }
+
+    fn handle_inner(&mut self, ev: &OwnedEvent, out: &mut dyn FnMut(Output)) {
         self.stats.received += 1;
         // OperationEnd is by far the most frequent file event and only matters when a Create
         // is waiting for it. `Irp` is its first property (a pointer; verified against the
@@ -324,7 +345,10 @@ pub fn run(rx: &Receiver<OwnedEvent>, worker: &mut Worker, sink: &mut dyn Sink) 
     let mut last_purge = Instant::now();
     loop {
         match rx.recv_timeout(Duration::from_millis(50)) {
-            Ok(ev) => worker.handle(&ev, &mut |o| sink.emit(o)),
+            Ok(ev) => {
+                worker.stats.peak_queue = worker.stats.peak_queue.max(rx.len() + 1);
+                worker.handle(&ev, &mut |o| sink.emit(o));
+            }
             Err(RecvTimeoutError::Timeout) => sink.idle(),
             Err(RecvTimeoutError::Disconnected) => break,
         }

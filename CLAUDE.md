@@ -40,9 +40,11 @@ Reality that differs from, or adds to, the original plan:
   older Create must not be undone) and never trust an End older than the Create it would complete.
 - **TDH needs a retry loop** on `ERROR_INSUFFICIENT_BUFFER` (the size can change between the two calls); the
   schema cache stores a failure only for a definitive `ERROR_NOT_FOUND`.
-- **Known open problem (M4):** the process filter (`-p`) runs after decoding, so under a heavy registry load
-  (about 55-60k events/s) the decode thread falls behind and the bounded channel drops events (counted in
-  `--stats`, never silent). See `docs/ETW-NOTES.md`.
+- **Known open problem (M4): channel drops under bursts.** Under a heavy registry load (55-65k events/s) the bounded
+  channel (65 536 slots) drops 6-20 % of the forwarded events (counted in `--stats`, never silent), although the decode
+  thread is only 10-23 % busy in the release build (2-4 us/event). Measured cause: ETW delivers events in bursts (the queue
+  peaks at 105k-142k events); a 1 048 576-slot channel gave 0 drops but costs ~100 MB of up-front allocation. The decode
+  speed is not the problem. Numbers: `docs/ETW-NOTES.md` ("M3 follow-up").
 
 ## 1. What we are building
 

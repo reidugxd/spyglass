@@ -68,6 +68,10 @@ struct Cli {
     #[arg(long)]
     stats: bool,
 
+    /// Measurement aid: capacity of the channel between the ETW callback and the decode thread.
+    #[arg(long, hide = true, default_value_t = CHANNEL_CAPACITY, value_name = "EVENTS")]
+    channel_capacity: usize,
+
     /// Hidden: decode registry value data. The kernel supplies no value data on this Windows build,
     /// so using it only prints a warning (the decoder is kept for builds that do supply data).
     /// Data would be opt-in anyway: traces and screen recordings can leak secrets.
@@ -175,7 +179,7 @@ fn run_cli() -> Result<ExitCode> {
     let _cleanup = CleanupGuard; // declared before `trace` so it drops after it
     let cfg = SessionConfig::new(SESSION_NAME);
     let stream = EventStream {
-        capacity: CHANNEL_CAPACITY,
+        capacity: cli.channel_capacity,
         forward,
         exclude_pid: std::process::id(),
     };
@@ -284,18 +288,20 @@ fn print_stats(
         None => eprintln!("ETW lost: n/a (session was already stopped)"),
     }
     eprintln!(
-        "channel: forwarded={} dropped={} self-excluded={}",
-        c.forwarded, c.channel_drops, c.excluded_self
+        "channel: forwarded={} dropped={} self-excluded={} peak_queue={}",
+        c.forwarded, c.channel_drops, c.excluded_self, w.peak_queue
     );
     eprintln!(
-        "decode: received={} decoded={} no_schema={} errors={} undecoded_trailing={} emitted={} filtered_out={}",
+        "decode: received={} decoded={} no_schema={} errors={} undecoded_trailing={} emitted={} filtered_out={} busy={:.2}s ({:.2} us/event)",
         w.received,
         w.decoded,
         w.no_schema,
         w.decode_errors,
         w.trailing_bytes_events,
         w.emitted,
-        w.filtered_out
+        w.filtered_out,
+        w.busy_ns as f64 / 1e9,
+        w.busy_us_per_event()
     );
     eprintln!(
         "file: op_end_skipped={} objects: added={} closed={} forgotten={} | tables: objects={} (peak {}) keys={} tombstones={} pending={} interned={} evictions={}",
