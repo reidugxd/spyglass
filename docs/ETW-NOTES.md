@@ -130,3 +130,65 @@ Keywords: IPV4 0x10, IPV6 0x20. Confirmed GUID.
   extended data is not needed for manifest providers.
 - Strings: UTF-16 is decoded lossily (an unpaired surrogate becomes U+FFFD); ANSI strings are decoded as UTF-8
   lossy (exact for ASCII; the code page is not carried in the event).
+
+
+## M2: Kernel-File (measured and observed on this machine, 2026-12-13)
+
+**Provider setup.** Kernel-File is enabled with FILENAME|FILEIO|OP_END|CREATE|READ|WRITE|DELETE_PATH|RENAME_SETLINK_PATH|
+CREATE_NEW_FILE (0x1ff0) **plus an `EVENT_FILTER_TYPE_EVENT_ID` filter-in of ids 10, 11, 12, 14, 15, 16, 24, 26, 27, 28, 30**
+(`FILE_EVENT_IDS`). FILEIO (0x20) is the only keyword that carries Close (14) and OperationEnd (24); the id filter is what makes
+it affordable. This deliberately changes the table in CLAUDE.md 5.2 ("do not enable FILEIO by default"): FILEIO is never enabled
+without the filter (a unit test enforces it).
+
+**Observed event order of a new file (same Irp throughout):** `Create(12)`, `OperationEnd(24)`, `CreateNewFile(30)`,
+`OperationEnd(24)`, then Read/Write..., `Close(14)`. CreateNewFile therefore comes AFTER the first End. "New file" is taken from
+`IoStatus.Information == FILE_CREATED (2)` on the first End (what 30 would tell us). The Irp address is reused constantly by one
+thread, so Irp is only a short-lived correlation key.
+
+**OperationEnd (24).** `Irp` is its first property (a pointer), so the worker peeks at it and drops Ends with no pending Create
+before any TDH work (a test checks the layout assumption against the manifest). `Status` is an NTSTATUS; error severity
+(top two bits set) also means no Close will come for that FileObject, so the table entry is dropped at once.
+
+**Paths.** `FileName` of Create is a full NT path; `FilePath` of RenamePath is the NEW path (old path comes from the FileObject
+table); `FilePath` of DeletePath is the file being deleted. Directory opens carry a trailing backslash.
+
+**IOFlags** is `IRP.Flags` (wdm.h): a plain cached `WriteFile` showed 0x60a00 (WRITE_OPERATION|DEFER_IO_COMPLETION|0x60000),
+a `FlushFileBuffers` write showed 0x60043 (NOCACHE 0x1 | PAGING_IO 0x2 | SYNCHRONOUS_PAGING_IO 0x40), a read 0x60900. We report
+`paging` for 0x2 and `no_cache` for 0x1. Own-process application writes ARE visible (they are not only lazy-writer paging I/O).
+
+**Cost of the filter (debug build, 10 s runs, wall-clock-looped file workload, 2 runs each, nothing printed, `-p __none__`):**
+
+| variant | ETW file events / 10 s | share that is OperationEnd | CPU of spyglass | peak working set | lost / dropped |
+|---|---|---|---|---|---|
+| `full` (ids incl. 24) | 40 564 - 44 585 | 48 % (all dropped before TDH) | 0.28 - 0.34 s | 18.6 - 18.9 MB | 0 / 0 |
+| `no-status` (ids without 24) | 15 643 - 51 434 | 0 % | 0.23 - 0.81 s | 18.8 - 19.0 MB | 0 / 0 |
+| `none` (FILEIO, no id filter) | 52 514 - 67 351 | 36 - 37 % | 0.23 - 0.34 s | 18.6 - 18.7 MB | 0 / 0 |
+
+Caveats: the workload is a time-boxed loop, so event counts differ between runs (a faster run does more iterations); two runs per
+variant are not statistics; this is the debug build (the 15 MB RAM goal is measured on release in M5). What the numbers do support:
+OperationEnd is about half of the delivered file events, the pre-decode drop keeps TDH work to the other half, spyglass used about
+3 % of one core in the `full` variant, and no run lost events or dropped from the channel. How much the id filter itself removes
+versus `none` is NOT quantified: the workload varies between runs more than the effect (44.6k/40.6k vs 52.5k/67.4k events), so
+a controlled comparison (fixed-size workload, e.g. a replayed file list) is left for the M5 benchmark. No flag was needed for
+the status.
+
+**Tables.** `FileObject` and `FileKey` maps are capped at 50 000 entries each (oldest first), paths are interned (`Arc<str>`),
+tombstones (Close for an unknown object, 10 s TTL, cap 10 000) stop a late-delivered older Create from resurrecting a closed
+object, pending creates time out after 5 s (`status: null`). `--stats` prints all table sizes. The table holds the open files of EVERY process (the process filter applies only when printing), so the object count at the end of
+a run is the number of files opened during the run that are still open, not zero. Bookkeeping is verified on live data: in the
+300-file test, `added 23 719 = closed 15 683 + forgotten 7 709 (failed creates) + 327 still open`, with 0 cap evictions
+(`--stats` prints `added/closed/forgotten` for this check).
+
+**Known limits.** Real-time ETW can reorder events across per-CPU buffers: a Read/Write that arrives before its Create is
+reported `unresolved` (never guessed); an OperationEnd that arrives before its Create is dropped and the Create is then reported
+with `status: null` after the timeout. Directory enumeration, QueryInformation, SetInformation and FSCTL are not delivered.
+
+**Emission order.** A Create is emitted when its OperationEnd arrives (or after the 5 s timeout) but carries the timestamp of the
+operation's start, so the stream is NOT strictly ordered by `ts`; consumers that need an order must sort. Deletes through
+`FILE_DELETE_ON_CLOSE` (cmd's `del`, `DeleteFile`) produce no DeletePath event: they are reported as `Delete` with
+`detail.via = "delete_on_close"` when that FileObject is closed (the file is really gone only if no other handle keeps it).
+
+**TDH robustness (found by a flaky test).** `TdhEnumerateManifestProviderEvents` and `TdhGetEventInformation` can answer
+`ERROR_INSUFFICIENT_BUFFER` again on the second call when the required size changed in between (provider manifests are loaded
+lazily and other threads may do the same). The two-call protocol is therefore a retry loop (8 attempts), and the schema cache
+stores a failure only for a definitive `ERROR_NOT_FOUND`; any other error is retried on the next event of that kind.

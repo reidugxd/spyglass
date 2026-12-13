@@ -204,6 +204,7 @@ fn proc_filter_keeps_only_the_target_including_its_start_and_stop() {
     let cfg = WorkerConfig {
         raw: false,
         filter: ProcFilter::new(&["NOTEPAD.exe"]),
+        ..WorkerConfig::default()
     };
     let mut w = Worker::new(cfg, state());
     let mut got = Vec::new();
@@ -223,6 +224,7 @@ fn pid_filter_works_even_though_header_pid_of_start_is_the_creator() {
     let cfg = WorkerConfig {
         raw: false,
         filter: ProcFilter::new(&["5000"]),
+        ..WorkerConfig::default()
     };
     let mut w = Worker::new(cfg, state());
     let mut n = 0;
@@ -330,5 +332,31 @@ fn rundown_seeds_the_table_so_later_events_resolve_the_process_name() {
     match &got[0] {
         Output::Event(e) => assert_eq!(e.process.as_deref(), Some("old.exe")),
         Output::Raw(_) => unreachable!(),
+    }
+}
+
+#[test]
+fn state_only_kinds_are_not_emitted_but_still_feed_the_process_table() {
+    // `-o image` (or `-o file`): process Start/Stop events are consumed for state only.
+    let cfg = WorkerConfig {
+        kinds: vec![tracer_engine::model::Kind::Image],
+        ..WorkerConfig::default()
+    };
+    let mut w = Worker::new(cfg, state());
+    let mut got = Vec::new();
+    for ev in lifecycle() {
+        w.handle(&ev, &mut |o| got.push(o));
+    }
+    assert_eq!(got.len(), 2, "only the two image loads are printed");
+    assert_eq!(w.stats.suppressed_kind, 3, "2 starts + 1 stop");
+    for o in got {
+        match o {
+            Output::Event(e) => assert_eq!(
+                e.process.as_deref(),
+                Some("notepad.exe"),
+                "the name came from the suppressed Start event"
+            ),
+            Output::Raw(_) => unreachable!(),
+        }
     }
 }

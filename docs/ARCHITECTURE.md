@@ -38,3 +38,13 @@ ETW callback thread                         spyglass-decode thread              
   the gap is still in the channel and overrides the snapshot.
 - File/registry events are enabled and counted but only forwarded (and printed) with `--raw` until M2/M3.
 - Closing stdout (`| head`) is detected on the write path and turns into a normal shutdown.
+
+
+## M2 additions
+
+- `etw-core`: `Provider.event_ids` + `EVENT_FILTER_TYPE_EVENT_ID` filtering in `Session::start` (ETW drops the other ids at the source).
+- `tracer-engine/state/file.rs`: `FileTable` (capped `FileObject`/`FileKey` maps, interned paths, tombstones) and `PendingCreates`
+  (Create held by Irp until OperationEnd, 5 s timeout). `normalize/file.rs` turns Kernel-File events into `Open/Create/Read/Write/
+  Delete/Rename/Link`. `State.queue` carries events produced as a side effect (timed-out or replaced creates); `Worker` drains it
+  and applies the process filter.
+- `Worker::handle` drops OperationEnd events with no pending Create BEFORE TDH decoding.

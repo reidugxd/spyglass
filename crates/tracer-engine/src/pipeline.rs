@@ -1,9 +1,10 @@
 //! The decode side: `OwnedEvent` -> TDH decode (cached) -> normalize -> filter -> sink.
 
 use crate::filter::ProcFilter;
-use crate::model::Event;
-use crate::normalize::normalize;
+use crate::model::{Event, Kind};
+use crate::normalize::{file, normalize};
 use crate::state::State;
+use crate::state::file::TableSizes;
 use crate::state::process::GRACE;
 use crossbeam_channel::{Receiver, RecvTimeoutError};
 use etw_core::provider::{KERNEL_FILE, KERNEL_PROCESS, KERNEL_REGISTRY};
@@ -72,11 +73,31 @@ pub trait Sink {
     fn idle(&mut self);
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct WorkerConfig {
     /// Emit `Output::Raw` for every received event instead of normalized events.
     pub raw: bool,
     pub filter: ProcFilter,
+    /// Kinds that are printed. Events of other kinds are still normalized (they keep the
+    /// process and file tables current) but not emitted: e.g. `-o file` needs process start
+    /// events to learn process names, without printing them.
+    pub kinds: Vec<Kind>,
+}
+
+impl Default for WorkerConfig {
+    fn default() -> Self {
+        Self {
+            raw: false,
+            filter: ProcFilter::default(),
+            kinds: vec![
+                Kind::Process,
+                Kind::Image,
+                Kind::File,
+                Kind::Registry,
+                Kind::Network,
+            ],
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -89,6 +110,12 @@ pub struct WorkerStats {
     pub trailing_bytes_events: u64,
     pub emitted: u64,
     pub filtered_out: u64,
+    /// Normalized events of kinds that were not requested (state-only providers).
+    pub suppressed_kind: u64,
+    /// OperationEnd events dropped before decoding because no create was waiting for them.
+    pub op_end_skipped: u64,
+    /// Correlation table sizes at the end of the run.
+    pub tables: TableSizes,
     /// `"provider id vN"` -> count, for events that failed to decode.
     pub failures_by_event: BTreeMap<String, u64>,
     pub schema_cache: CacheStats,
@@ -135,6 +162,18 @@ impl Worker {
 
     pub fn handle(&mut self, ev: &OwnedEvent, out: &mut dyn FnMut(Output)) {
         self.stats.received += 1;
+        // OperationEnd is by far the most frequent file event and only matters when a Create
+        // is waiting for it. `Irp` is its first property (a pointer; verified against the
+        // manifest by a test), so peek at it and drop the rest before any TDH work.
+        if !self.cfg.raw
+            && ev.provider() == KERNEL_FILE.guid
+            && ev.id() == file::EVT_OPERATION_END
+            && !peek_pointer(&ev.user_data, ev.pointer_size())
+                .is_some_and(|irp| self.state.files.pending.contains(irp))
+        {
+            self.stats.op_end_skipped += 1;
+            return;
+        }
         let schema = self.cache.get(ev);
         self.stats.schema_cache = self.cache.stats;
         let Some(schema) = schema else {
@@ -190,12 +229,33 @@ impl Worker {
             } else {
                 self.stats.filtered_out += 1;
             }
-        } else if let Some(e) = normalized {
-            if self.cfg.filter.matches(e.pid, e.process.as_deref()) {
-                self.stats.emitted += 1;
-                out(Output::Event(e));
-            } else {
-                self.stats.filtered_out += 1;
+        } else {
+            if let Some(e) = normalized {
+                self.emit_event(e, out);
+            }
+            self.drain_queue(out);
+        }
+    }
+
+    fn emit_event(&mut self, e: Event, out: &mut dyn FnMut(Output)) {
+        if !self.cfg.kinds.contains(&e.kind) {
+            self.stats.suppressed_kind += 1;
+        } else if self.cfg.filter.matches(e.pid, e.process.as_deref()) {
+            self.stats.emitted += 1;
+            out(Output::Event(e));
+        } else {
+            self.stats.filtered_out += 1;
+        }
+    }
+
+    /// Events produced as a side effect (timed-out or replaced pending creates).
+    fn drain_queue(&mut self, out: &mut dyn FnMut(Output)) {
+        if self.state.queue.is_empty() {
+            return;
+        }
+        for e in std::mem::take(&mut self.state.queue) {
+            if !self.cfg.raw {
+                self.emit_event(e, out);
             }
         }
     }
@@ -212,9 +272,25 @@ impl Worker {
             || payload.is_some_and(|p| self.cfg.filter.matches(p, name_of(p).as_deref()))
     }
 
-    pub fn purge(&mut self, now: Instant) {
+    /// Housekeeping (process grace period, tombstones, pending-create timeouts).
+    pub fn purge(&mut self, now: Instant, out: &mut dyn FnMut(Output)) {
         self.state.processes.purge(now, GRACE);
+        self.state.maintain(now);
+        self.drain_queue(out);
     }
+
+    /// End of input: emit whatever is still pending and record the table sizes.
+    pub fn finish(&mut self, out: &mut dyn FnMut(Output)) {
+        self.state.flush_pending(Instant::now());
+        self.drain_queue(out);
+        self.stats.tables = self.state.sizes();
+    }
+}
+
+/// First `ptr_size` bytes of a payload as a little-endian integer.
+fn peek_pointer(data: &[u8], ptr_size: usize) -> Option<u64> {
+    let b = data.get(..ptr_size)?;
+    Some(b.iter().rev().fold(0u64, |a, &x| (a << 8) | u64::from(x)))
 }
 
 fn raw_record(
@@ -249,9 +325,10 @@ pub fn run(rx: &Receiver<OwnedEvent>, worker: &mut Worker, sink: &mut dyn Sink) 
             Err(RecvTimeoutError::Disconnected) => break,
         }
         if last_purge.elapsed() >= Duration::from_secs(1) {
-            worker.purge(Instant::now());
+            worker.purge(Instant::now(), &mut |o| sink.emit(o));
             last_purge = Instant::now();
         }
     }
+    worker.finish(&mut |o| sink.emit(o));
     sink.idle();
 }

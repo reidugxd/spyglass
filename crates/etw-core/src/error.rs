@@ -19,6 +19,8 @@ pub enum Error {
     NotFound,
     #[error("{api} failed with Win32 error {code} (0x{code:08x})")]
     Win32 { api: &'static str, code: u32 },
+    #[error("an event-id filter can hold at most 64 ids, got {0}")]
+    TooManyFilterEvents(usize),
     #[error("could not spawn the consumer thread: {0}")]
     Thread(#[from] std::io::Error),
 }

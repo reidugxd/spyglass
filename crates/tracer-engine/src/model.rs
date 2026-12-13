@@ -36,6 +36,15 @@ pub enum Op {
     Stop,
     Load,
     Unload,
+    /// A new file was created (NtCreateFile with CreateNewFile).
+    Create,
+    /// An existing file or directory was opened (or the open failed: see `detail.status`).
+    Open,
+    Read,
+    Write,
+    Delete,
+    Rename,
+    Link,
 }
 
 impl Op {
@@ -45,6 +54,13 @@ impl Op {
             Op::Stop => "Stop",
             Op::Load => "Load",
             Op::Unload => "Unload",
+            Op::Create => "Create",
+            Op::Open => "Open",
+            Op::Read => "Read",
+            Op::Write => "Write",
+            Op::Delete => "Delete",
+            Op::Rename => "Rename",
+            Op::Link => "Link",
         }
     }
 }
@@ -134,7 +150,19 @@ mod tests {
         ] {
             assert_eq!(serde_json::to_value(k).unwrap(), json!(k.as_str()));
         }
-        for o in [Op::Start, Op::Stop, Op::Load, Op::Unload] {
+        for o in [
+            Op::Start,
+            Op::Stop,
+            Op::Load,
+            Op::Unload,
+            Op::Create,
+            Op::Open,
+            Op::Read,
+            Op::Write,
+            Op::Delete,
+            Op::Rename,
+            Op::Link,
+        ] {
             assert_eq!(serde_json::to_value(o).unwrap(), json!(o.as_str()));
         }
     }

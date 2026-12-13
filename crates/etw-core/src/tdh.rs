@@ -10,7 +10,7 @@ use crate::record::OwnedEvent;
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
-use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
+use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_NOT_FOUND, ERROR_SUCCESS};
 use windows::Win32::System::Diagnostics::Etw::*;
 use windows::core::GUID;
 
@@ -99,23 +99,39 @@ impl TdhBuffer {
     }
 }
 
-/// Runs the usual TDH two-call protocol (size query, then fill).
+/// Attempts of the size-query/fill protocol before giving up: the required size can change
+/// between the two calls (TDH loads provider manifests lazily and other threads may be doing the
+/// same), so a second `ERROR_INSUFFICIENT_BUFFER` is retried with the new size.
+const TDH_MAX_ATTEMPTS: usize = 8;
+
+/// Runs the TDH size-query + fill protocol, retrying while the buffer keeps being too small.
 fn fetch_info(
     mut call: impl FnMut(Option<*mut TRACE_EVENT_INFO>, *mut u32) -> u32,
     api: &'static str,
 ) -> Result<TdhBuffer, TdhError> {
     let mut size = 0u32;
-    let rc = call(None, &mut size);
-    if rc != ERROR_INSUFFICIENT_BUFFER.0 {
-        return Err(TdhError::Api { api, code: rc });
+    let mut buf: Option<TdhBuffer> = None;
+    for _ in 0..TDH_MAX_ATTEMPTS {
+        let rc = match buf.as_mut() {
+            None => call(None, &mut size),
+            Some(b) => call(Some(b.as_mut_info()), &mut size),
+        };
+        if rc == ERROR_INSUFFICIENT_BUFFER.0 {
+            buf = Some(TdhBuffer::with_len(size as usize));
+            continue;
+        }
+        return match (rc, buf) {
+            (rc, Some(mut b)) if rc == ERROR_SUCCESS.0 => {
+                b.len = (size as usize).min(b.words.len() * 8);
+                Ok(b)
+            }
+            (rc, _) => Err(TdhError::Api { api, code: rc }),
+        };
     }
-    let mut buf = TdhBuffer::with_len(size as usize);
-    let rc = call(Some(buf.as_mut_info()), &mut size);
-    if rc != ERROR_SUCCESS.0 {
-        return Err(TdhError::Api { api, code: rc });
-    }
-    buf.len = (size as usize).min(buf.words.len() * 8);
-    Ok(buf)
+    Err(TdhError::Api {
+        api,
+        code: ERROR_INSUFFICIENT_BUFFER.0,
+    })
 }
 
 fn read_wstr(bytes: &[u8], offset: u32) -> Option<String> {
@@ -239,36 +255,55 @@ pub fn schema_from_manifest(provider: &GUID, desc: &EVENT_DESCRIPTOR) -> Result<
 
 /// All event descriptors a provider manifest declares.
 pub fn manifest_events(provider: &GUID) -> Result<Vec<EVENT_DESCRIPTOR>, TdhError> {
+    const API: &str = "TdhEnumerateManifestProviderEvents";
     let mut size = 0u32;
-    // SAFETY: size query with a null buffer is the documented first call.
-    let rc = unsafe { TdhEnumerateManifestProviderEvents(provider, None, &mut size) };
-    if rc != ERROR_INSUFFICIENT_BUFFER.0 {
-        return Err(TdhError::Api {
-            api: "TdhEnumerateManifestProviderEvents",
-            code: rc,
-        });
+    let mut words: Vec<u64> = Vec::new();
+    for _ in 0..TDH_MAX_ATTEMPTS {
+        let info = if words.is_empty() {
+            None
+        } else {
+            Some(words.as_mut_ptr().cast::<PROVIDER_EVENT_INFO>())
+        };
+        // SAFETY: with `info` set, `words` is 8-aligned and `size` bytes long as requested by the
+        // previous call; without it this is the documented size query.
+        let rc = unsafe { TdhEnumerateManifestProviderEvents(provider, info, &mut size) };
+        if rc == ERROR_INSUFFICIENT_BUFFER.0 {
+            words = vec![0u64; (size as usize).div_ceil(8).max(1)];
+            continue;
+        }
+        if rc != ERROR_SUCCESS.0 || words.is_empty() {
+            return Err(TdhError::Api { api: API, code: rc });
+        }
+        let info = words.as_ptr().cast::<PROVIDER_EVENT_INFO>();
+        // SAFETY: the call succeeded, so the header is initialised.
+        let n = unsafe { (*info).NumberOfEvents } as usize;
+        let need = std::mem::offset_of!(PROVIDER_EVENT_INFO, EventDescriptorsArray)
+            + n * size_of::<EVENT_DESCRIPTOR>();
+        if need > words.len() * 8 {
+            return Err(TdhError::BadSchema("event descriptor array exceeds buffer"));
+        }
+        // SAFETY: `first..first+n` lies inside `words`, checked just above.
+        let first = unsafe { (*info).EventDescriptorsArray.as_ptr() };
+        // SAFETY: as above.
+        return Ok(unsafe { std::slice::from_raw_parts(first, n) }.to_vec());
     }
-    let mut words = vec![0u64; (size as usize).div_ceil(8).max(1)];
-    let info = words.as_mut_ptr().cast::<PROVIDER_EVENT_INFO>();
-    // SAFETY: `words` is 8-aligned and `size` bytes long as requested by the first call.
-    let rc = unsafe { TdhEnumerateManifestProviderEvents(provider, Some(info), &mut size) };
-    if rc != ERROR_SUCCESS.0 {
-        return Err(TdhError::Api {
-            api: "TdhEnumerateManifestProviderEvents",
-            code: rc,
-        });
-    }
-    // SAFETY: the call succeeded, so the header is initialised.
-    let n = unsafe { (*info).NumberOfEvents } as usize;
-    let need = std::mem::offset_of!(PROVIDER_EVENT_INFO, EventDescriptorsArray)
-        + n * size_of::<EVENT_DESCRIPTOR>();
-    if need > words.len() * 8 {
-        return Err(TdhError::BadSchema("event descriptor array exceeds buffer"));
-    }
-    // SAFETY: bounds checked just above.
-    let first = unsafe { (*info).EventDescriptorsArray.as_ptr() };
-    // SAFETY: `first..first+n` lies inside `words`, checked above.
-    Ok(unsafe { std::slice::from_raw_parts(first, n) }.to_vec())
+    Err(TdhError::Api {
+        api: API,
+        code: ERROR_INSUFFICIENT_BUFFER.0,
+    })
+}
+
+/// Manifest schema of one event id/version (the highest version when `version` is `None`).
+pub fn manifest_schema(provider: &GUID, id: u16, version: Option<u8>) -> Result<Schema, TdhError> {
+    let desc = manifest_events(provider)?
+        .into_iter()
+        .filter(|d| d.Id == id && version.is_none_or(|v| d.Version == v))
+        .max_by_key(|d| d.Version)
+        .ok_or(TdhError::Api {
+            api: "manifest_schema",
+            code: 1168,
+        })?;
+    schema_from_manifest(provider, &desc)
 }
 
 // ---------------------------------------------------------------- cache
@@ -302,6 +337,17 @@ impl SchemaCache {
     }
 
     pub fn get(&mut self, ev: &OwnedEvent) -> Option<Arc<Schema>> {
+        self.get_with(ev, schema_for_event)
+    }
+
+    /// `get` with an injectable fetcher (tests). Only a definitive "no such schema"
+    /// (`ERROR_NOT_FOUND`) is cached as a failure; any other error may be transient and is retried
+    /// on the next event of that kind.
+    fn get_with(
+        &mut self,
+        ev: &OwnedEvent,
+        fetch: impl FnOnce(&OwnedEvent) -> Result<Schema, TdhError>,
+    ) -> Option<Arc<Schema>> {
         let key = SchemaKey {
             provider: ev.provider().to_u128(),
             id: ev.id(),
@@ -313,16 +359,21 @@ impl SchemaCache {
             return hit.clone();
         }
         self.stats.misses += 1;
-        let schema = match schema_for_event(ev) {
-            Ok(s) => Some(Arc::new(s)),
+        match fetch(ev) {
+            Ok(s) => {
+                let schema = Arc::new(s);
+                self.map.insert(key, Some(Arc::clone(&schema)));
+                Some(schema)
+            }
             Err(e) => {
                 self.stats.failures += 1;
                 tracing::debug!(error = %e, id = ev.id(), version = ev.version(), "no TDH schema");
+                if matches!(e, TdhError::Api { code, .. } if code == ERROR_NOT_FOUND.0) {
+                    self.map.insert(key, None);
+                }
                 None
             }
-        };
-        self.map.insert(key, schema.clone());
-        schema
+        }
     }
 }
 

@@ -9,6 +9,9 @@ pub struct Provider {
     pub guid: GUID,
     /// `MatchAnyKeyword` passed to `EnableTraceEx2`.
     pub keywords: u64,
+    /// If non-empty, only these event IDs are delivered (`EVENT_FILTER_TYPE_EVENT_ID`,
+    /// filter-in, at most 64). Applied by ETW at the source, before any copy is made.
+    pub event_ids: &'static [u16],
 }
 
 pub mod process_kw {
@@ -42,19 +45,33 @@ pub const KERNEL_PROCESS: Provider = Provider {
     name: "Microsoft-Windows-Kernel-Process",
     guid: GUID::from_u128(0x22FB2CD6_0E7B_422B_A0C7_2FAD1FD0E716),
     keywords: process_kw::PROCESS | process_kw::IMAGE,
+    event_ids: &[],
 };
 
 pub const KERNEL_FILE: Provider = Provider {
     name: "Microsoft-Windows-Kernel-File",
     guid: GUID::from_u128(0xEDD08927_9CC4_4E65_B970_C2560FB5C289),
+    // FILEIO (0x20) is needed for Close (14) and OperationEnd (24), but on its own it floods
+    // the session, so it is only ever enabled together with `FILE_EVENT_IDS`.
     keywords: file_kw::FILENAME
+        | file_kw::FILEIO
+        | file_kw::OP_END
         | file_kw::CREATE
         | file_kw::READ
         | file_kw::WRITE
         | file_kw::DELETE_PATH
         | file_kw::RENAME_SETLINK_PATH
         | file_kw::CREATE_NEW_FILE,
+    event_ids: FILE_EVENT_IDS,
 };
+
+/// Kernel-File events we use: NameCreate, NameDelete, Create, Close, Read, Write, OperationEnd,
+/// DeletePath, RenamePath, SetLinkPath, CreateNewFile.
+pub const FILE_EVENT_IDS: &[u16] = &[10, 11, 12, 14, 15, 16, 24, 26, 27, 28, 30];
+
+/// Same without OperationEnd (24): measures what the Create status costs. Creates then
+/// cannot be completed and are reported with `status: null` after a timeout.
+pub const FILE_EVENT_IDS_NO_STATUS: &[u16] = &[10, 11, 12, 14, 15, 16, 26, 27, 28, 30];
 
 pub const KERNEL_REGISTRY: Provider = Provider {
     name: "Microsoft-Windows-Kernel-Registry",
@@ -65,6 +82,7 @@ pub const KERNEL_REGISTRY: Provider = Provider {
         | registry_kw::SET_VALUE_KEY
         | registry_kw::DELETE_VALUE_KEY
         | registry_kw::CLOSE_KEY,
+    event_ids: &[],
 };
 
 #[cfg(test)]
@@ -91,10 +109,18 @@ mod tests {
     fn keyword_masks_are_as_documented() {
         assert_eq!(KERNEL_PROCESS.keywords, 0x50);
         assert_eq!(KERNEL_REGISTRY.keywords, 0x7301);
-        assert_eq!(
+        assert_ne!(
             KERNEL_FILE.keywords & file_kw::FILEIO,
             0,
-            "FILEIO must stay off"
+            "Close needs FILEIO"
+        );
+        assert!(
+            !KERNEL_FILE.event_ids.is_empty() && KERNEL_FILE.event_ids.len() <= 64,
+            "FILEIO must never be enabled without the event-id filter"
+        );
+        assert!(
+            KERNEL_FILE.event_ids.contains(&14),
+            "Close is why FILEIO is on"
         );
     }
 

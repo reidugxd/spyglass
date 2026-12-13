@@ -8,9 +8,11 @@ use crate::error::{Error, Result, check};
 use crate::provider::Provider;
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_MORE_DATA, WIN32_ERROR};
 use windows::Win32::System::Diagnostics::Etw::{
-    CONTROLTRACE_HANDLE, ControlTraceW, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
-    EVENT_TRACE_CONTROL_QUERY, EVENT_TRACE_CONTROL_STOP, EVENT_TRACE_PROPERTIES,
-    EVENT_TRACE_REAL_TIME_MODE, EnableTraceEx2, StartTraceW, WNODE_FLAG_TRACED_GUID,
+    CONTROLTRACE_HANDLE, ControlTraceW, ENABLE_TRACE_PARAMETERS, ENABLE_TRACE_PARAMETERS_VERSION_2,
+    EVENT_CONTROL_CODE_ENABLE_PROVIDER, EVENT_FILTER_DESCRIPTOR, EVENT_FILTER_EVENT_ID,
+    EVENT_FILTER_TYPE_EVENT_ID, EVENT_TRACE_CONTROL_QUERY, EVENT_TRACE_CONTROL_STOP,
+    EVENT_TRACE_PROPERTIES, EVENT_TRACE_REAL_TIME_MODE, EnableTraceEx2, StartTraceW,
+    WNODE_FLAG_TRACED_GUID,
 };
 use windows::core::PCWSTR;
 
@@ -50,6 +52,27 @@ impl SessionConfig {
             flush_timer_secs: 1,
         }
     }
+}
+
+/// Max ids ETW accepts in one event-id filter (`MAX_EVENT_FILTER_EVENT_ID_COUNT`).
+const MAX_FILTER_IDS: usize = 64;
+
+/// `EVENT_FILTER_EVENT_ID` followed by its ids, in an 8-aligned buffer (filter-in).
+pub(crate) fn build_event_id_filter(ids: &[u16]) -> Result<Vec<u64>> {
+    if ids.len() > MAX_FILTER_IDS {
+        return Err(Error::TooManyFilterEvents(ids.len()));
+    }
+    let header = std::mem::offset_of!(EVENT_FILTER_EVENT_ID, Events);
+    let bytes = header + ids.len().max(1) * 2;
+    let mut buf = vec![0u64; bytes.div_ceil(8)];
+    // SAFETY: `buf` is zeroed, 8-aligned and `bytes` long, which covers the header and ids.
+    let raw = unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), bytes) };
+    raw[0] = 1; // FilterIn = TRUE
+    raw[2..4].copy_from_slice(&(ids.len() as u16).to_le_bytes());
+    for (i, id) in ids.iter().enumerate() {
+        raw[header + 2 * i..header + 2 * i + 2].copy_from_slice(&id.to_le_bytes());
+    }
+    Ok(buf)
 }
 
 pub(crate) fn to_wide(s: &str) -> Vec<u16> {
@@ -192,7 +215,27 @@ impl Session {
             stopped: false,
         };
         for p in providers {
-            // SAFETY: `session.handle` is a live session handle and `p.guid` outlives the call.
+            // The filter buffers must outlive the EnableTraceEx2 call below.
+            let filter_buf = if p.event_ids.is_empty() {
+                None
+            } else {
+                Some(build_event_id_filter(p.event_ids)?)
+            };
+            let mut desc = EVENT_FILTER_DESCRIPTOR::default();
+            let mut params = ENABLE_TRACE_PARAMETERS {
+                Version: ENABLE_TRACE_PARAMETERS_VERSION_2,
+                ..ENABLE_TRACE_PARAMETERS::default()
+            };
+            if let Some(buf) = &filter_buf {
+                desc.Ptr = buf.as_ptr() as u64;
+                desc.Size = (std::mem::offset_of!(EVENT_FILTER_EVENT_ID, Events)
+                    + p.event_ids.len() * 2) as u32;
+                desc.Type = EVENT_FILTER_TYPE_EVENT_ID;
+                params.EnableFilterDesc = &mut desc;
+                params.FilterDescCount = 1;
+            }
+            // SAFETY: `session.handle` is a live session handle; `p.guid`, `params`, `desc`
+            // and `filter_buf` all outlive the call, and `desc` points at `filter_buf`.
             let rc = unsafe {
                 EnableTraceEx2(
                     session.handle,
@@ -202,13 +245,14 @@ impl Session {
                     p.keywords,
                     0,
                     0,
-                    None,
+                    Some(&params),
                 )
             };
             check("EnableTraceEx2", rc)?;
             tracing::debug!(
                 provider = p.name,
                 keywords = format_args!("{:#x}", p.keywords),
+                filtered_ids = p.event_ids.len(),
                 "enabled"
             );
         }
@@ -290,6 +334,34 @@ mod tests {
             .collect();
         assert_eq!(String::from_utf16_lossy(&name[..14]), "Spyglass-Trace");
         assert_eq!(name[14], 0, "name must be NUL-terminated");
+    }
+
+    #[test]
+    fn event_id_filter_layout() {
+        let buf = build_event_id_filter(&[12, 14, 24]).unwrap();
+        // SAFETY: the buffer is 8-aligned, zero-initialised and big enough for the header.
+        let f = unsafe { &*buf.as_ptr().cast::<EVENT_FILTER_EVENT_ID>() };
+        assert_eq!((f.FilterIn, f.Reserved, f.Count), (1, 0, 3));
+        // SAFETY: the Vec<u64> owns `len * 8` initialised bytes.
+        let bytes: &[u8] =
+            unsafe { std::slice::from_raw_parts(buf.as_ptr().cast(), buf.len() * 8) };
+        let ids: Vec<u16> = bytes[4..10]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
+        assert_eq!(ids, [12, 14, 24]);
+    }
+
+    #[test]
+    fn event_id_filter_rejects_more_than_64() {
+        let ids: Vec<u16> = (0..65).collect();
+        assert!(matches!(
+            build_event_id_filter(&ids),
+            Err(Error::TooManyFilterEvents(65))
+        ));
+        assert!(build_event_id_filter(&ids[..64]).is_ok());
     }
 
     #[test]

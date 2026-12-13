@@ -421,3 +421,134 @@ fn absurd_array_count_is_rejected_without_looping() {
     let e = decode_properties(&s, &data, 8).unwrap_err();
     assert!(matches!(e, TdhError::Truncated { .. }), "{e}");
 }
+
+// ---- TDH call protocol and negative caching ----
+
+#[test]
+fn fetch_retries_when_the_required_size_changes_between_calls() {
+    let mut calls = 0;
+    let buf = fetch_info(
+        |b, size| {
+            calls += 1;
+            // SAFETY: `size` is a valid pointer supplied by `fetch_info`.
+            let size = unsafe { &mut *size };
+            match (calls, b) {
+                (1, None) => {
+                    *size = 100;
+                    ERROR_INSUFFICIENT_BUFFER.0
+                }
+                (2, Some(_)) => {
+                    *size = 200; // grew in the meantime
+                    ERROR_INSUFFICIENT_BUFFER.0
+                }
+                (3, Some(_)) => {
+                    *size = 190;
+                    ERROR_SUCCESS.0
+                }
+                other => panic!("unexpected call {other:?}"),
+            }
+        },
+        "test",
+    )
+    .unwrap();
+    assert_eq!((calls, buf.len), (3, 190));
+}
+
+#[test]
+fn fetch_gives_up_after_the_attempt_limit_and_reports_other_errors_at_once() {
+    let mut calls = 0;
+    let e = fetch_info(
+        |_, size| {
+            calls += 1;
+            // SAFETY: valid pointer from `fetch_info`.
+            unsafe { *size = 64 };
+            ERROR_INSUFFICIENT_BUFFER.0
+        },
+        "test",
+    )
+    .err()
+    .unwrap();
+    assert_eq!(calls, TDH_MAX_ATTEMPTS);
+    assert!(matches!(e, TdhError::Api { code: 122, .. }));
+
+    let mut calls = 0;
+    let e = fetch_info(
+        |_, _| {
+            calls += 1;
+            1168
+        },
+        "test",
+    )
+    .err()
+    .unwrap();
+    assert_eq!(
+        (calls, e),
+        (
+            1,
+            TdhError::Api {
+                api: "test",
+                code: 1168
+            }
+        )
+    );
+}
+
+fn probe_event() -> OwnedEvent {
+    OwnedEvent::synthetic(GUID::from_u128(7), 1, 0, 1, 1, 1)
+}
+
+#[test]
+fn transient_failures_are_not_cached_but_not_found_is() {
+    let mut cache = SchemaCache::new();
+    let ev = probe_event();
+    let mut fetches = 0;
+    // A transient error (e.g. the buffer race) must be retried on the next event.
+    for _ in 0..3 {
+        let r = cache.get_with(&ev, |_| {
+            fetches += 1;
+            Err(TdhError::Api {
+                api: "x",
+                code: 122,
+            })
+        });
+        assert!(r.is_none());
+    }
+    assert_eq!(fetches, 3, "transient errors are not cached");
+    // The next attempt succeeds and sticks.
+    assert!(cache.get_with(&ev, |_| { Ok(Schema::default()) }).is_some());
+    assert!(cache.get_with(&ev, |_| panic!("must be cached")).is_some());
+
+    // A definitive NOT_FOUND is cached as a failure.
+    let other = OwnedEvent::synthetic(GUID::from_u128(8), 2, 0, 1, 1, 1);
+    assert!(
+        cache
+            .get_with(&other, |_| Err(TdhError::Api {
+                api: "x",
+                code: 1168
+            }))
+            .is_none()
+    );
+    assert!(
+        cache
+            .get_with(&other, |_| panic!("NOT_FOUND must be cached"))
+            .is_none()
+    );
+}
+
+#[test]
+fn manifest_enumeration_survives_concurrent_callers() {
+    // The race that made `TdhEnumerateManifestProviderEvents` return INSUFFICIENT_BUFFER twice.
+    let threads: Vec<_> = (0..8)
+        .map(|_| {
+            std::thread::spawn(|| {
+                for _ in 0..30 {
+                    manifest_schema(&crate::provider::KERNEL_FILE.guid, 24, None).unwrap();
+                    manifest_events(&crate::provider::KERNEL_PROCESS.guid).unwrap();
+                }
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
+}

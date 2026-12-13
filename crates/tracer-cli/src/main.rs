@@ -3,7 +3,9 @@ mod output;
 use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
 use etw_core::consumer::EventStream;
-use etw_core::provider::{KERNEL_FILE, KERNEL_PROCESS, KERNEL_REGISTRY, Provider, process_kw};
+use etw_core::provider::{
+    FILE_EVENT_IDS_NO_STATUS, KERNEL_FILE, KERNEL_PROCESS, KERNEL_REGISTRY, Provider, process_kw,
+};
 use etw_core::session::{SessionConfig, stop_session_by_name};
 use etw_core::trace::LiveTrace;
 use etw_core::winutil::{DosDevices, snapshot_processes};
@@ -13,6 +15,7 @@ use std::io::IsTerminal;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 use tracer_engine::filter::ProcFilter;
+use tracer_engine::model::Kind;
 use tracer_engine::pipeline::{Worker, WorkerConfig, WorkerStats, run};
 use tracer_engine::state::State;
 
@@ -29,6 +32,13 @@ enum OpKind {
     Reg,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum FileFilter {
+    Full,
+    NoStatus,
+    None,
+}
+
 /// Spyglass: a driverless ETW system tracer for Windows (M1: processes and images).
 #[derive(Parser, Debug)]
 #[command(version, about)]
@@ -37,8 +47,8 @@ struct Cli {
     #[arg(short = 'p', long = "proc", value_name = "NAME|PID")]
     procs: Vec<String>,
 
-    /// Which providers to trace. File and registry events are counted but only printed with
-    /// --raw until milestones M2/M3 normalize them.
+    /// Which providers to trace. Registry events are counted but only printed with --raw until
+    /// milestone M3 normalizes them.
     #[arg(short, long, value_delimiter = ',', default_values = ["proc", "image", "file", "reg"])]
     ops: Vec<OpKind>,
 
@@ -57,6 +67,12 @@ struct Cli {
     /// Print event counts and loss/decode counters at exit.
     #[arg(long)]
     stats: bool,
+
+    /// Measurement aid for the Kernel-File event-id filter: `full` (default), `no-status`
+    /// (without OperationEnd: creates are reported with `status: null` after a timeout) or
+    /// `none` (FILEIO with no id filter at all: floods, only for comparison).
+    #[arg(long, hide = true, value_enum, default_value = "full")]
+    file_filter: FileFilter,
 
     /// Debug: panic right after the session starts, to verify cleanup on panic.
     #[arg(long, hide = true)]
@@ -83,24 +99,31 @@ fn main() -> ExitCode {
 }
 
 /// Providers (with narrowed keyword masks) for the requested ops.
-fn providers_for(ops: &[OpKind]) -> Vec<Provider> {
+fn providers_for(ops: &[OpKind], file_filter: FileFilter) -> Vec<Provider> {
     let has = |k| ops.contains(&k);
     let mut v = Vec::new();
-    let mut proc_kw = 0;
-    if has(OpKind::Proc) {
-        proc_kw |= process_kw::PROCESS;
-    }
+    // Kernel-Process (PROCESS) is always enabled: its Start/Stop events feed the process table
+    // that names the process of every file/image event. Image loads only on request.
+    let mut proc_kw = process_kw::PROCESS;
     if has(OpKind::Image) {
         proc_kw |= process_kw::IMAGE;
     }
-    if proc_kw != 0 {
-        v.push(Provider {
-            keywords: proc_kw,
-            ..KERNEL_PROCESS
-        });
-    }
+    v.push(Provider {
+        keywords: proc_kw,
+        ..KERNEL_PROCESS
+    });
     if has(OpKind::File) {
-        v.push(KERNEL_FILE);
+        v.push(match file_filter {
+            FileFilter::Full => KERNEL_FILE,
+            FileFilter::NoStatus => Provider {
+                event_ids: FILE_EVENT_IDS_NO_STATUS,
+                ..KERNEL_FILE
+            },
+            FileFilter::None => Provider {
+                event_ids: &[],
+                ..KERNEL_FILE
+            },
+        });
     }
     if has(OpKind::Reg) {
         v.push(KERNEL_REGISTRY);
@@ -136,7 +159,7 @@ fn run_cli() -> Result<ExitCode> {
 
     let mut ops = cli.ops.clone();
     ops.dedup();
-    let providers = providers_for(&ops);
+    let providers = providers_for(&ops, cli.file_filter);
     if !cli.raw
         && !ops
             .iter()
@@ -146,11 +169,11 @@ fn run_cli() -> Result<ExitCode> {
             "spyglass: note: file and registry events are only printed with --raw until milestones M2/M3"
         );
     }
-    // Which providers' events are copied into the channel: only what we can use. File and
-    // registry have no normalizer yet, so they are forwarded for --raw only.
+    // Which providers' events are copied into the channel: only what we can use. Registry has
+    // no normalizer yet, so it is forwarded for --raw only.
     let forward: Vec<GUID> = providers
         .iter()
-        .filter(|p| cli.raw || p.guid == KERNEL_PROCESS.guid)
+        .filter(|p| cli.raw || p.guid != KERNEL_REGISTRY.guid)
         .map(|p| p.guid)
         .collect();
 
@@ -181,9 +204,21 @@ fn run_cli() -> Result<ExitCode> {
     } else {
         Format::Pretty
     };
+    let mut kinds = Vec::new();
+    for (op, kind) in [
+        (OpKind::Proc, Kind::Process),
+        (OpKind::Image, Kind::Image),
+        (OpKind::File, Kind::File),
+        (OpKind::Reg, Kind::Registry),
+    ] {
+        if ops.contains(&op) {
+            kinds.push(kind);
+        }
+    }
     let worker_cfg = WorkerConfig {
         raw: cli.raw,
         filter: ProcFilter::new(&cli.procs),
+        kinds,
     };
     let raw = cli.raw;
     let decode = std::thread::Builder::new()
@@ -262,6 +297,20 @@ fn print_stats(
         w.filtered_out
     );
     eprintln!(
+        "file: op_end_skipped={} objects: added={} closed={} forgotten={} | tables: objects={} (peak {}) keys={} tombstones={} pending={} interned={} evictions={}",
+        w.op_end_skipped,
+        w.tables.added,
+        w.tables.closed,
+        w.tables.forgotten,
+        w.tables.objects,
+        w.tables.peak_objects,
+        w.tables.keys,
+        w.tables.tombstones,
+        w.tables.pending,
+        w.tables.interned,
+        w.tables.evictions
+    );
+    eprintln!(
         "schema cache: hits={} misses={} failures={}",
         w.schema_cache.hits, w.schema_cache.misses, w.schema_cache.failures
     );
@@ -281,7 +330,7 @@ mod tests {
     #[test]
     fn default_ops_enable_all_three_providers() {
         let cli = Cli::parse_from(["spyglass"]);
-        let p = providers_for(&cli.ops);
+        let p = providers_for(&cli.ops, FileFilter::Full);
         let names: Vec<_> = p.iter().map(|p| p.name).collect();
         assert_eq!(
             names,
@@ -290,14 +339,38 @@ mod tests {
     }
 
     #[test]
-    fn proc_only_narrows_the_keyword_mask() {
-        let p = providers_for(&[OpKind::Proc]);
+    fn process_provider_is_always_on_for_the_process_table() {
+        let p = providers_for(&[OpKind::Proc], FileFilter::Full);
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].keywords, process_kw::PROCESS);
-        let p = providers_for(&[OpKind::Image]);
-        assert_eq!(p[0].keywords, process_kw::IMAGE);
-        let p = providers_for(&[OpKind::Proc, OpKind::Image]);
+        // `-o file` alone still needs process starts to name the processes of file events.
+        let p = providers_for(&[OpKind::File], FileFilter::Full);
+        assert_eq!(p[0].name, KERNEL_PROCESS.name);
+        assert_eq!(
+            p[0].keywords,
+            process_kw::PROCESS,
+            "no image loads unless requested"
+        );
+        assert_eq!(p.len(), 2);
+        let p = providers_for(&[OpKind::Image], FileFilter::Full);
         assert_eq!(p[0].keywords, process_kw::PROCESS | process_kw::IMAGE);
+        let p = providers_for(&[OpKind::Proc, OpKind::Image], FileFilter::Full);
+        assert_eq!(p[0].keywords, process_kw::PROCESS | process_kw::IMAGE);
+    }
+
+    #[test]
+    fn file_provider_filters_ids_and_status_is_optional() {
+        let file_of = |f| {
+            providers_for(&[OpKind::File], f)
+                .into_iter()
+                .find(|p| p.guid == KERNEL_FILE.guid)
+                .unwrap()
+        };
+        let with = file_of(FileFilter::Full);
+        assert!(with.event_ids.contains(&24) && with.event_ids.contains(&14));
+        let without = file_of(FileFilter::NoStatus);
+        assert!(!without.event_ids.contains(&24) && without.event_ids.contains(&14));
+        assert!(file_of(FileFilter::None).event_ids.is_empty());
     }
 
     #[test]

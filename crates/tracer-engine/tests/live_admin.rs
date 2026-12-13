@@ -190,6 +190,7 @@ fn proc_filter_isolates_the_child() {
         WorkerConfig {
             raw: false,
             filter: ProcFilter::new(&["ping.exe"]),
+            ..WorkerConfig::default()
         },
         || {
             Command::new(r"C:\Windows\System32\ping.exe")
@@ -271,6 +272,7 @@ fn every_event_of_the_three_providers_decodes_exactly() {
         },
         Provider {
             keywords: KERNEL_FILE.keywords | file_kw::FILEIO | file_kw::OP_END,
+            event_ids: &[], // no id filter: decode coverage of EVERY file event
             ..KERNEL_FILE
         },
         Provider {
