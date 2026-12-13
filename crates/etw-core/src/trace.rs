@@ -1,0 +1,82 @@
+//! `LiveTrace`: a session plus its consumer thread, with an explicit, ordered shutdown.
+
+use crate::consumer::{Consumer, CounterSnapshot, Counters};
+use crate::error::Result;
+use crate::provider::Provider;
+use crate::session::{EtwStats, Session, SessionConfig};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// How long to wait for `ProcessTrace` to return after the session is stopped.
+const CONSUMER_GRACE: Duration = Duration::from_secs(3);
+
+#[derive(Debug, Clone, Copy)]
+pub struct ShutdownReport {
+    /// ETW-side counters from the final stop call; `None` if the session was already
+    /// stopped elsewhere (e.g. by the panic hook).
+    pub etw: Option<EtwStats>,
+    pub counts: CounterSnapshot,
+}
+
+pub struct LiveTrace {
+    session: Session,
+    consumer: Option<Consumer>,
+    counters: Arc<Counters>,
+    shut_down: bool,
+}
+
+impl LiveTrace {
+    pub fn start(cfg: &SessionConfig, providers: &[Provider]) -> Result<Self> {
+        let session = Session::start(cfg, providers)?;
+        let counters = Arc::new(Counters::default());
+        // If this fails, `session` is dropped and therefore stopped.
+        let consumer = Consumer::open(session.name(), &counters)?;
+        Ok(Self {
+            session,
+            consumer: Some(consumer),
+            counters,
+            shut_down: false,
+        })
+    }
+
+    /// `true` if the consumer stopped receiving events on its own, e.g. because another
+    /// process stopped our session.
+    pub fn is_finished(&self) -> bool {
+        self.consumer.as_ref().is_some_and(Consumer::is_finished)
+    }
+
+    pub fn counts(&self) -> CounterSnapshot {
+        self.counters.snapshot()
+    }
+
+    /// Ordered shutdown, independent of field/drop order: stop the session, let
+    /// `ProcessTrace` return, `CloseTrace`, join the thread, then free the callback context.
+    /// Every step runs even if an earlier one fails; the first error is returned at the
+    /// end. Idempotent.
+    pub fn shutdown(&mut self) -> Result<ShutdownReport> {
+        if self.shut_down {
+            return Ok(ShutdownReport {
+                etw: None,
+                counts: self.counts(),
+            });
+        }
+        self.shut_down = true;
+        let stopped = self.session.stop();
+        if let Some(mut c) = self.consumer.take() {
+            c.shutdown(CONSUMER_GRACE);
+        }
+        Ok(ShutdownReport {
+            etw: stopped?,
+            counts: self.counts(),
+        })
+    }
+}
+
+impl Drop for LiveTrace {
+    fn drop(&mut self) {
+        // Only does work if `shutdown` was not called explicitly.
+        if let Err(e) = self.shutdown() {
+            tracing::error!(error = %e, "shutdown during drop failed");
+        }
+    }
+}

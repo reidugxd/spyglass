@@ -1,0 +1,107 @@
+//! Provider GUIDs and keyword masks, all verified on-machine (see docs/ETW-NOTES.md).
+
+use windows::core::GUID;
+
+/// A provider to enable in a session.
+#[derive(Debug, Clone, Copy)]
+pub struct Provider {
+    pub name: &'static str,
+    pub guid: GUID,
+    /// `MatchAnyKeyword` passed to `EnableTraceEx2`.
+    pub keywords: u64,
+}
+
+pub mod process_kw {
+    pub const PROCESS: u64 = 0x10;
+    pub const IMAGE: u64 = 0x40;
+}
+
+pub mod file_kw {
+    pub const FILENAME: u64 = 0x10;
+    /// Floods the session; deliberately NOT part of any default mask.
+    pub const FILEIO: u64 = 0x20;
+    pub const CREATE: u64 = 0x80;
+    pub const READ: u64 = 0x100;
+    pub const WRITE: u64 = 0x200;
+    pub const DELETE_PATH: u64 = 0x400;
+    pub const RENAME_SETLINK_PATH: u64 = 0x800;
+    pub const CREATE_NEW_FILE: u64 = 0x1000;
+}
+
+pub mod registry_kw {
+    pub const CLOSE_KEY: u64 = 0x1;
+    pub const SET_VALUE_KEY: u64 = 0x100;
+    pub const DELETE_VALUE_KEY: u64 = 0x200;
+    pub const CREATE_KEY: u64 = 0x1000;
+    pub const OPEN_KEY: u64 = 0x2000;
+    pub const DELETE_KEY: u64 = 0x4000;
+}
+
+pub const KERNEL_PROCESS: Provider = Provider {
+    name: "Microsoft-Windows-Kernel-Process",
+    guid: GUID::from_u128(0x22FB2CD6_0E7B_422B_A0C7_2FAD1FD0E716),
+    keywords: process_kw::PROCESS | process_kw::IMAGE,
+};
+
+pub const KERNEL_FILE: Provider = Provider {
+    name: "Microsoft-Windows-Kernel-File",
+    guid: GUID::from_u128(0xEDD08927_9CC4_4E65_B970_C2560FB5C289),
+    keywords: file_kw::FILENAME
+        | file_kw::CREATE
+        | file_kw::READ
+        | file_kw::WRITE
+        | file_kw::DELETE_PATH
+        | file_kw::RENAME_SETLINK_PATH
+        | file_kw::CREATE_NEW_FILE,
+};
+
+pub const KERNEL_REGISTRY: Provider = Provider {
+    name: "Microsoft-Windows-Kernel-Registry",
+    guid: GUID::from_u128(0x70EB4F03_C1DE_4F73_A051_33D13D5413BD),
+    keywords: registry_kw::CREATE_KEY
+        | registry_kw::OPEN_KEY
+        | registry_kw::DELETE_KEY
+        | registry_kw::SET_VALUE_KEY
+        | registry_kw::DELETE_VALUE_KEY
+        | registry_kw::CLOSE_KEY,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guids_match_manifest() {
+        assert_eq!(
+            KERNEL_PROCESS.guid,
+            GUID::try_from("22FB2CD6-0E7B-422B-A0C7-2FAD1FD0E716").unwrap()
+        );
+        assert_eq!(
+            KERNEL_FILE.guid,
+            GUID::try_from("EDD08927-9CC4-4E65-B970-C2560FB5C289").unwrap()
+        );
+        assert_eq!(
+            KERNEL_REGISTRY.guid,
+            GUID::try_from("70EB4F03-C1DE-4F73-A051-33D13D5413BD").unwrap()
+        );
+    }
+
+    #[test]
+    fn keyword_masks_are_as_documented() {
+        assert_eq!(KERNEL_PROCESS.keywords, 0x50);
+        assert_eq!(KERNEL_REGISTRY.keywords, 0x7301);
+        assert_eq!(
+            KERNEL_FILE.keywords & file_kw::FILEIO,
+            0,
+            "FILEIO must stay off"
+        );
+    }
+
+    #[test]
+    fn registry_mask_has_no_query_or_enum_bits() {
+        // QuerySecurity 0x2, SetSecurity 0x4, EnumValue 0x10, QueryMultiple 0x20,
+        // SetInformation 0x40, Flush 0x80, QueryValue 0x400, EnumKey 0x800, QueryKey 0x8000.
+        let forbidden = 0x2 | 0x4 | 0x10 | 0x20 | 0x40 | 0x80 | 0x400 | 0x800 | 0x8000;
+        assert_eq!(KERNEL_REGISTRY.keywords & forbidden, 0);
+    }
+}

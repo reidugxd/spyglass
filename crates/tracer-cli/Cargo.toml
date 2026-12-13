@@ -1,0 +1,17 @@
+[package]
+name = "tracer-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "spyglass"
+path = "src/main.rs"
+
+[dependencies]
+etw-core = { path = "../etw-core" }
+anyhow.workspace = true
+clap.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
