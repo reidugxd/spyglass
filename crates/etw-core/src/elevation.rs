@@ -1,21 +1,11 @@
 //! Elevation check: is this process running with an elevated (admin) token?
 
 use crate::error::{Error, Result};
+use crate::winutil::OwnedHandle;
 use std::ffi::c_void;
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-
-/// RAII wrapper: closes the token handle on drop.
-struct Token(HANDLE);
-
-impl Drop for Token {
-    fn drop(&mut self) {
-        // SAFETY: `self.0` is a valid token handle obtained from OpenProcessToken and is
-        // closed exactly once, here.
-        let _ = unsafe { CloseHandle(self.0) };
-    }
-}
 
 fn win32(api: &'static str, e: &windows::core::Error) -> Error {
     Error::Win32 {
@@ -31,7 +21,7 @@ pub fn is_elevated() -> Result<bool> {
     // is a valid out-pointer for the duration of the call.
     unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) }
         .map_err(|e| win32("OpenProcessToken", &e))?;
-    let token = Token(raw);
+    let token = OwnedHandle(raw);
 
     let mut elevation = TOKEN_ELEVATION::default();
     let mut returned = 0u32;

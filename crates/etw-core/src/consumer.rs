@@ -7,7 +7,9 @@
 
 use crate::error::{Error, Result};
 use crate::provider::{KERNEL_FILE, KERNEL_PROCESS, KERNEL_REGISTRY};
+use crate::record::OwnedEvent;
 use crate::session::to_wide;
+use crossbeam_channel::Sender;
 use std::ffi::c_void;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -34,6 +36,12 @@ pub struct Counters {
     file: AtomicU64,
     registry: AtomicU64,
     other: AtomicU64,
+    /// Events copied into the channel.
+    forwarded: AtomicU64,
+    /// Events discarded because the channel was full (never blocks the callback).
+    channel_drops: AtomicU64,
+    /// Events dropped because they came from our own process.
+    excluded_self: AtomicU64,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -42,6 +50,9 @@ pub struct CounterSnapshot {
     pub file: u64,
     pub registry: u64,
     pub other: u64,
+    pub forwarded: u64,
+    pub channel_drops: u64,
+    pub excluded_self: u64,
 }
 
 impl CounterSnapshot {
@@ -71,7 +82,69 @@ impl Counters {
             file: self.file.load(Ordering::Relaxed),
             registry: self.registry.load(Ordering::Relaxed),
             other: self.other.load(Ordering::Relaxed),
+            forwarded: self.forwarded.load(Ordering::Relaxed),
+            channel_drops: self.channel_drops.load(Ordering::Relaxed),
+            excluded_self: self.excluded_self.load(Ordering::Relaxed),
         }
+    }
+}
+
+/// How events are handed to the decode side.
+#[derive(Debug, Clone)]
+pub struct EventStream {
+    /// Bounded channel capacity; when full, events are dropped and counted.
+    pub capacity: usize,
+    /// Only events of these providers are copied into the channel (all are still counted).
+    pub forward: Vec<GUID>,
+    /// Events whose header PID equals this are dropped (self-exclusion); 0 disables.
+    pub exclude_pid: u32,
+}
+
+pub(crate) struct Sink {
+    pub(crate) tx: Sender<OwnedEvent>,
+    forward: Vec<GUID>,
+    exclude_pid: u32,
+}
+
+impl Sink {
+    pub(crate) fn new(tx: Sender<OwnedEvent>, cfg: &EventStream) -> Self {
+        Self {
+            tx,
+            forward: cfg.forward.clone(),
+            exclude_pid: cfg.exclude_pid,
+        }
+    }
+}
+
+/// State shared with the ETW callback via `EVENT_RECORD.UserContext`. The `Sink` (and so the
+/// channel's `Sender`) is dropped exactly when this is freed, after the consumer thread has
+/// been joined; the receiving side then sees the channel disconnect and can finish.
+pub(crate) struct Shared {
+    pub(crate) counters: Arc<Counters>,
+    pub(crate) sink: Option<Sink>,
+}
+
+impl Shared {
+    /// Runs on the ETW callback thread: count, then copy-and-push. Never blocks.
+    #[inline]
+    fn on_event(&self, rec: &EVENT_RECORD) {
+        let hdr = &rec.EventHeader;
+        self.counters.record(&hdr.ProviderId);
+        let Some(sink) = &self.sink else {
+            return;
+        };
+        if sink.exclude_pid != 0 && hdr.ProcessId == sink.exclude_pid {
+            self.counters.excluded_self.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        if !sink.forward.contains(&hdr.ProviderId) {
+            return;
+        }
+        let slot = match sink.tx.try_send(OwnedEvent::from_record(rec)) {
+            Ok(()) => &self.counters.forwarded,
+            Err(_) => &self.counters.channel_drops,
+        };
+        slot.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -86,14 +159,14 @@ unsafe extern "system" fn event_record_callback(record: *mut EVENT_RECORD) {
         let Some(rec) = (unsafe { record.as_ref() }) else {
             return;
         };
-        let ctx = rec.UserContext.cast::<Counters>().cast_const();
-        // SAFETY: `UserContext` is the `Arc<Counters>` pointer we stored in
+        let ctx = rec.UserContext.cast::<Shared>().cast_const();
+        // SAFETY: `UserContext` is the `Arc<Shared>` pointer we stored in
         // `EVENT_TRACE_LOGFILEW.Context`; it is only released after ProcessTrace has
         // returned and the consumer thread has been joined. Null is handled by `as_ref`.
-        let Some(counters) = (unsafe { ctx.as_ref() }) else {
+        let Some(shared) = (unsafe { ctx.as_ref() }) else {
             return;
         };
-        counters.record(&rec.EventHeader.ProviderId);
+        shared.on_event(rec);
     }));
     if result.is_err() {
         CALLBACK_PANICS.fetch_add(1, Ordering::Relaxed);
@@ -118,12 +191,12 @@ pub(crate) struct Consumer {
     done: Arc<AtomicBool>,
     closed: Arc<AtomicBool>,
     /// `Arc::into_raw` pointer handed to ETW as the callback context; reclaimed in `shutdown`.
-    ctx: Option<*const Counters>,
+    ctx: Option<*const Shared>,
 }
 
 impl Consumer {
     /// Attaches to the (already started) session `logger_name` and starts the thread.
-    pub(crate) fn open(logger_name: &str, counters: &Arc<Counters>) -> Result<Self> {
+    pub(crate) fn open(logger_name: &str, shared: &Arc<Shared>) -> Result<Self> {
         let mut wname = to_wide(logger_name);
         // SAFETY: EVENT_TRACE_LOGFILEW is plain data; all-zero is a valid initial value.
         let mut logfile: EVENT_TRACE_LOGFILEW = unsafe { std::mem::zeroed() };
@@ -132,7 +205,7 @@ impl Consumer {
         logfile.Anonymous1.ProcessTraceMode =
             PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
         logfile.Anonymous2.EventRecordCallback = Some(event_record_callback);
-        let ctx = Arc::into_raw(Arc::clone(counters));
+        let ctx = Arc::into_raw(Arc::clone(shared));
         logfile.Context = ctx.cast_mut().cast::<c_void>();
 
         // SAFETY: `logfile` is fully initialised and `wname` stays alive across the call;

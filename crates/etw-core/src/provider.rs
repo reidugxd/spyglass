@@ -20,6 +20,7 @@ pub mod file_kw {
     pub const FILENAME: u64 = 0x10;
     /// Floods the session; deliberately NOT part of any default mask.
     pub const FILEIO: u64 = 0x20;
+    pub const OP_END: u64 = 0x40;
     pub const CREATE: u64 = 0x80;
     pub const READ: u64 = 0x100;
     pub const WRITE: u64 = 0x200;

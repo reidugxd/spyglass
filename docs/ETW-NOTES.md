@@ -68,8 +68,8 @@ EnumerateValueKey 0x10, QueryMultipleValueKey 0x20, SetInformationKey 0x40, Flus
 SetValueKey 0x100, DeleteValueKey 0x200, QueryValueKey 0x400, EnumerateKey 0x800,
 CreateKey 0x1000, OpenKey 0x2000, DeleteKey 0x4000, QueryKey 0x8000, plus Performance 0x4000000000000000.
 
-Event IDs 1-15 each map to exactly one keyword, in the order below (**inferred from keyword
-order; the manifest has no task names for them, so confirm with TDH in M3**):
+Event IDs 1-15 each map to exactly one keyword. **Confirmed in M1** from the manifest opcode names
+(`TdhGetManifestEventInformation`); the Registry events have no task name, the op name is the opcode:
 1 CreateKey, 2 OpenKey, 3 DeleteKey, 4 QueryKey, 5 SetValueKey, 6 DeleteValueKey, 7 QueryValueKey,
 8 EnumerateKey, 9 EnumerateValueKey, 10 QueryMultipleValueKey, 11 SetInformationKey, 12 FlushKey,
 13 CloseKey, 14 QuerySecurityKey, 15 SetSecurityKey. IDs 16+ are Performance (0x4000...), ignore.
@@ -95,3 +95,38 @@ Keywords: IPV4 0x10, IPV6 0x20. Confirmed GUID.
 - rustup has toolchain `1.98.1-x86_64-pc-windows-msvc` but **no default** set, so `rustc`/`cargo` fail until `rustup default stable` (or a `rust-toolchain.toml`).
 - MSVC Build Tools 2022 with the x64 C++ tools are present (`link.exe`/`cl.exe` under `H:\Vcode`).
 - Terminal is **not elevated**; M0 needs an admin terminal.
+
+
+## Schemas confirmed in M1 (from `TdhGetManifestEventInformation`, no elevation needed)
+
+`docs`-level facts the normalizers rely on. Property names are case-sensitive.
+
+**Kernel-Process** (IDs/versions seen on this machine: 1 v0-v4, 2 v0-v2, 5 v0, 6 v0, 15 v0-v2)
+- `ProcessStart` (1, v4): ProcessID u32, ProcessSequenceNumber u64, CreateTime FILETIME, ParentProcessID u32,
+  ParentProcessSequenceNumber u64, SessionID u32, Flags u32, ProcessTokenElevationType u32,
+  ProcessTokenIsElevated u32, MandatoryLabel SID, ImageName UnicodeString, ImageChecksum u32,
+  TimeDateStamp u32, PackageFullName, PackageRelativeAppId, SecurityMitigations u32.
+  Older versions lack the sequence numbers / token fields: the normalizer reads by name, never by position.
+- `ProcessStop` (2, v2): ProcessID, ProcessSequenceNumber, CreateTime, ExitTime, ExitCode, TokenElevationType,
+  HandleCount, CommitCharge, CommitPeak, CPUCycleCount, Read/WriteOperationCount, Read/WriteTransferKiloBytes,
+  HardFaultCount, **ImageName as AnsiString** (the only ANSI string among them).
+- `ImageLoad` / `ImageUnload` (5 / 6, v0): ImageBase **Pointer**, ImageSize **Pointer**, ProcessID u32, ImageCheckSum,
+  TimeDateStamp, DefaultBase Pointer, ImageName UnicodeString. Pointer width comes from the header flags.
+- `ProcessRundown` (15, v2) has the same layout as ProcessStart v4 (used to seed the process table).
+- **The header `ProcessId` of a ProcessStart is the creator, not the new process.** Normalization always uses the
+  payload `ProcessID`. Any pre-decode PID filter must account for this.
+- `ImageName` values are NT device paths (`\Device\HarddiskVolumeN\...`); `DosDevices` rewrites them.
+
+**Kernel-File / Kernel-Registry**: all schemas parse and every in-type is supported by the walker
+(test `every_manifest_schema_of_our_providers_is_decodable_by_type`). Registry events carry
+`KeyObject`/`BaseObject` (Pointer), `Status`, `BaseName`/`RelativeName` or `KeyName`/`ValueName` (UnicodeString).
+
+## TDH facts
+- `TDH_IN_TYPE` numbering is NOT dense: the "counted"/"non-null-terminated"/"UnicodeChar"/"SizeT"/"HexDump"/"WbemSid"
+  types are 300-310 (e.g. WBEMSID = 310). Always use the `TDH_INTYPE_*` constants, never remembered numbers.
+- TDH needs a correct `EventDescriptor.Task` and `Opcode` in the header to produce task/opcode names; id+version
+  alone are enough to find the schema.
+- `TdhGetEventInformation` works on a rebuilt `EVENT_RECORD` (header copy + `UserData` pointing at our copy);
+  extended data is not needed for manifest providers.
+- Strings: UTF-16 is decoded lossily (an unpaired surrogate becomes U+FFFD); ANSI strings are decoded as UTF-8
+  lossy (exact for ASCII; the code page is not carried in the event).

@@ -11,6 +11,9 @@ path = "src/main.rs"
 
 [dependencies]
 etw-core = { path = "../etw-core" }
+tracer-engine = { path = "../tracer-engine" }
+serde_json.workspace = true
+crossbeam-channel.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 tracing.workspace = true

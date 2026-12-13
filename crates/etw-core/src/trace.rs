@@ -1,9 +1,11 @@
 //! `LiveTrace`: a session plus its consumer thread, with an explicit, ordered shutdown.
 
-use crate::consumer::{Consumer, CounterSnapshot, Counters};
+use crate::consumer::{Consumer, CounterSnapshot, Counters, EventStream, Shared, Sink};
 use crate::error::Result;
 use crate::provider::Provider;
+use crate::record::OwnedEvent;
 use crate::session::{EtwStats, Session, SessionConfig};
+use crossbeam_channel::Receiver;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,11 +28,39 @@ pub struct LiveTrace {
 }
 
 impl LiveTrace {
+    /// Counting only: events are tallied per provider but not forwarded.
     pub fn start(cfg: &SessionConfig, providers: &[Provider]) -> Result<Self> {
+        Self::start_inner(cfg, providers, None)
+    }
+
+    /// Counting plus a bounded channel of owned events for the decode side. The channel
+    /// disconnects once `shutdown` has completed, which is the receiver's signal to finish.
+    pub fn start_streaming(
+        cfg: &SessionConfig,
+        providers: &[Provider],
+        stream: &EventStream,
+    ) -> Result<(Self, Receiver<OwnedEvent>)> {
+        let (tx, rx) = crossbeam_channel::bounded(stream.capacity.max(1));
+        let trace = Self::start_inner(cfg, providers, Some(Sink::new(tx, stream)))?;
+        Ok((trace, rx))
+    }
+
+    fn start_inner(
+        cfg: &SessionConfig,
+        providers: &[Provider],
+        sink: Option<Sink>,
+    ) -> Result<Self> {
         let session = Session::start(cfg, providers)?;
         let counters = Arc::new(Counters::default());
+        let shared = Arc::new(Shared {
+            counters: Arc::clone(&counters),
+            sink,
+        });
         // If this fails, `session` is dropped and therefore stopped.
-        let consumer = Consumer::open(session.name(), &counters)?;
+        let consumer = Consumer::open(session.name(), &shared)?;
+        // From here on only the consumer's context pointer keeps `Shared` (and so the channel
+        // `Sender`) alive: it is freed in `Consumer::shutdown`, which disconnects the channel.
+        drop(shared);
         Ok(Self {
             session,
             consumer: Some(consumer),

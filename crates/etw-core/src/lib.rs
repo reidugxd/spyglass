@@ -10,7 +10,12 @@ pub mod consumer;
 pub mod elevation;
 pub mod error;
 pub mod provider;
+pub mod record;
 pub mod session;
+pub mod tdh;
+pub mod time;
 pub mod trace;
+pub mod winutil;
 
 pub use error::{Error, Result};
+pub use windows::core::GUID;

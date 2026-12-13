@@ -52,6 +52,11 @@ pub fn shutdown_requested() -> bool {
     SHUTDOWN_REQUESTED.load(Ordering::SeqCst)
 }
 
+/// Asks the main loop to wind down, e.g. when stdout was closed (`| head`).
+pub fn request_shutdown() {
+    SHUTDOWN_REQUESTED.store(true, Ordering::SeqCst);
+}
+
 /// Lets a waiting close/logoff/shutdown handler return: cleanup has finished.
 pub fn signal_cleanup_done() {
     CLEANUP_DONE.store(true, Ordering::SeqCst);
