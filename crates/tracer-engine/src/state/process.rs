@@ -1,6 +1,7 @@
 //! Process table. PIDs are reused, so entries are keyed by `(pid, creation time)`; events
 //! that only carry a PID resolve to the most recent incarnation of that PID.
 
+use super::capped::{ContainerStat, hash_bytes};
 use etw_core::winutil::ProcessEntry;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -39,6 +40,27 @@ impl ProcessTable {
 
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// Length, capacity and estimated bytes (including the name/path strings) of the two maps.
+    pub fn stats(&self, out: &mut Vec<ContainerStat>) {
+        let strings: usize = self
+            .entries
+            .values()
+            .map(|p| p.name.capacity() + p.path.as_ref().map_or(0, String::capacity))
+            .sum();
+        out.push(ContainerStat {
+            name: "processes",
+            len: self.entries.len(),
+            cap: self.entries.capacity(),
+            est_bytes: hash_bytes(self.entries.capacity(), size_of::<(Key, ProcInfo)>()) + strings,
+        });
+        out.push(ContainerStat {
+            name: "processes.current",
+            len: self.current.len(),
+            cap: self.current.capacity(),
+            est_bytes: hash_bytes(self.current.capacity(), size_of::<(u32, Key)>()),
+        });
     }
 
     /// Seeds the table from a Toolhelp snapshot. Never overwrites a live entry that a Start

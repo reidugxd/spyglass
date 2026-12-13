@@ -11,13 +11,20 @@
 //! * `PendingCreates`: `Create` events held by `Irp` until their `OperationEnd` brings the
 //!   NTSTATUS.
 
-use super::capped::{Capped, Interner, Tombstones};
+use super::capped::{
+    Capped, ContainerStat, Interner, Tombstones, deque_bytes, hash_bytes, shrink_deque, shrink_map,
+};
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Default entry cap of each of the two maps.
+/// Default entry cap of the `FileObject` map (and of the registry key map).
 pub const DEFAULT_CAP: usize = 50_000;
+/// Entry cap of the `FileKey -> path` map. The map is only a fallback for objects we never saw opened:
+/// in the M5.1 measurements (soak, builds, bursts) it resolved 0.02-1.6 % of the lookups and none of
+/// the 3,207 hits was 16k inserts old or older, while a 50k cap held up to about 8 MB.
+pub const KEY_CAP: usize = 16_384;
 /// A pending create without its OperationEnd is emitted with `status: null` after this long.
 pub const PENDING_TIMEOUT: Duration = Duration::from_secs(5);
 const PENDING_CAP: usize = 10_000;
@@ -38,6 +45,43 @@ pub struct TableSizes {
     pub added: u64,
     pub closed: u64,
     pub forgotten: u64,
+    pub key_stats: KeyStats,
+}
+
+/// How the `FileKey -> path` fallback behaves (M5.1 measurement; printed by `--stats`).
+///
+/// `Create` (12) carries no `FileKey`, so a key can only be learned from a later event that has both
+/// a resolvable `FileObject` and a `FileKey` (Read/Write/path operations) or from `NameCreate` (10).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KeyStats {
+    /// Path lookups (Read, Write, DeletePath, RenamePath, SetLinkPath).
+    pub lookups: u64,
+    /// Resolved through the `FileObject` map.
+    pub by_object: u64,
+    /// Resolved only through the `FileKey` map (the object was unknown): the fallback.
+    pub by_key: u64,
+    /// Neither map knew the file, although the event carried a `FileKey`.
+    pub unresolved_with_key: u64,
+    /// The event carried no `FileKey` and the object was unknown.
+    pub unresolved_no_key: u64,
+    /// `by_key` split by how old the key was, in inserts into the key map since it was inserted:
+    /// under 1k, under 4k, under 16k, 16k or more. A cap of N keys serves exactly the hits younger than N.
+    pub fallback_age: [u64; 4],
+    pub inserts_name_create: u64,
+    pub inserts_learn: u64,
+    pub inserts_rename: u64,
+    /// `NameDelete` events that removed a key / that found none.
+    pub name_delete_hit: u64,
+    pub name_delete_miss: u64,
+}
+
+fn age_bucket(age: u64) -> usize {
+    match age {
+        0..1_000 => 0,
+        1_000..4_000 => 1,
+        4_000..16_000 => 2,
+        _ => 3,
+    }
 }
 
 /// What is known about an open FileObject.
@@ -58,20 +102,29 @@ pub struct FileTable {
     added: u64,
     closed: u64,
     forgotten: u64,
+    /// Counted inside `lookup(&self)`, hence the `Cell` (the table lives on the decode thread only).
+    key_stats: Cell<KeyStats>,
 }
 
 impl FileTable {
     pub fn new(cap: usize) -> Self {
         Self {
             objects: Capped::new(cap),
-            keys: Capped::new(cap),
+            keys: Capped::new(cap.min(KEY_CAP)),
             tombstones: Tombstones::default(),
             interner: Interner::new(cap),
             peak_objects: 0,
             added: 0,
             closed: 0,
             forgotten: 0,
+            key_stats: Cell::new(KeyStats::default()),
         }
+    }
+
+    fn count_key(&self, f: impl FnOnce(&mut KeyStats)) {
+        let mut s = self.key_stats.get();
+        f(&mut s);
+        self.key_stats.set(s);
     }
 
     /// Records `object -> path`. Returns `false` (and records nothing) if a `Close` with a
@@ -99,17 +152,45 @@ impl FileTable {
     /// `FileObject` first, then `FileKey` (a file opened before tracing started may still be
     /// known by key through NameCreate or an earlier resolved operation).
     pub fn lookup(&self, object: u64, key: Option<u64>) -> Option<Arc<str>> {
-        self.objects
-            .get(object)
-            .map(|o| &o.path)
-            .or_else(|| key.and_then(|k| self.keys.get(k)))
-            .cloned()
+        if let Some(o) = self.objects.get(object) {
+            self.count_key(|s| {
+                s.lookups += 1;
+                s.by_object += 1;
+            });
+            return Some(Arc::clone(&o.path));
+        }
+        let Some(k) = key else {
+            self.count_key(|s| {
+                s.lookups += 1;
+                s.unresolved_no_key += 1;
+            });
+            return None;
+        };
+        match self.keys.get(k) {
+            Some(p) => {
+                let bucket = age_bucket(self.keys.age(k).unwrap_or(0));
+                self.count_key(|s| {
+                    s.lookups += 1;
+                    s.by_key += 1;
+                    s.fallback_age[bucket] += 1;
+                });
+                Some(Arc::clone(p))
+            }
+            None => {
+                self.count_key(|s| {
+                    s.lookups += 1;
+                    s.unresolved_with_key += 1;
+                });
+                None
+            }
+        }
     }
 
     /// Remembers that `key` names `path`.
     pub fn learn_key(&mut self, key: u64, path: &Arc<str>) {
         if self.keys.get(key).is_none_or(|p| !Arc::ptr_eq(p, path)) {
             self.keys.insert(key, Arc::clone(path));
+            self.count_key(|s| s.inserts_learn += 1);
         }
     }
 
@@ -123,10 +204,18 @@ impl FileTable {
     pub fn name_created(&mut self, key: u64, path: &str) {
         let p = self.interner.intern(path);
         self.keys.insert(key, p);
+        self.count_key(|s| s.inserts_name_create += 1);
     }
 
     pub fn name_deleted(&mut self, key: u64) {
-        self.keys.remove(key);
+        let hit = self.keys.remove(key).is_some();
+        self.count_key(|s| {
+            if hit {
+                s.name_delete_hit += 1;
+            } else {
+                s.name_delete_miss += 1;
+            }
+        });
     }
 
     /// A rename keeps the FileObject; only the path changes.
@@ -143,6 +232,7 @@ impl FileTable {
         }
         if let Some(k) = key {
             self.keys.insert(k, p);
+            self.count_key(|s| s.inserts_rename += 1);
         }
     }
 
@@ -182,6 +272,13 @@ impl FileTable {
         self.tombstones.expire(now);
     }
 
+    /// Returns capacity that a burst grew and that is no longer needed (once a second).
+    pub fn shrink_if_sparse(&mut self) {
+        self.objects.shrink_if_sparse();
+        self.keys.shrink_if_sparse();
+        self.tombstones.shrink_if_sparse();
+    }
+
     /// Evictions of the object map alone (for the bookkeeping invariant).
     pub fn object_evictions(&self) -> u64 {
         self.objects.evictions
@@ -199,7 +296,18 @@ impl FileTable {
             added: self.added,
             closed: self.closed,
             forgotten: self.forgotten,
+            key_stats: self.key_stats.get(),
         }
+    }
+
+    /// Length, capacity and estimated bytes of every container of the table.
+    pub fn containers(&self, out: &mut Vec<ContainerStat>) {
+        self.objects
+            .stats("file.objects", "file.objects.order", out);
+        self.keys.stats("file.keys", "file.keys.order", out);
+        self.tombstones
+            .stats("file.tombstones", "file.tombstones.order", out);
+        self.interner.stats("file.interner", out);
     }
 }
 
@@ -229,6 +337,31 @@ pub struct PendingCreates {
 }
 
 impl PendingCreates {
+    /// The map and its time-ordered queue (stale entries stay in the queue until popped).
+    pub fn stats(&self, out: &mut Vec<ContainerStat>) {
+        // The path of each pending create is a `String` of its own.
+        let strings: usize = self
+            .map
+            .values()
+            .map(|(p, _)| p.path.as_ref().map_or(0, String::capacity))
+            .sum();
+        out.push(ContainerStat {
+            name: "file.pending",
+            len: self.map.len(),
+            cap: self.map.capacity(),
+            est_bytes: hash_bytes(
+                self.map.capacity(),
+                size_of::<(u64, (PendingCreate, Instant))>(),
+            ) + strings,
+        });
+        out.push(ContainerStat {
+            name: "file.pending.order",
+            len: self.order.len(),
+            cap: self.order.capacity(),
+            est_bytes: deque_bytes::<(u64, Instant)>(self.order.capacity()),
+        });
+    }
+
     pub fn contains(&self, irp: u64) -> bool {
         self.map.contains_key(&irp)
     }
@@ -253,7 +386,21 @@ impl PendingCreates {
     pub fn insert(&mut self, irp: u64, pc: PendingCreate, now: Instant) -> Option<PendingCreate> {
         let old = self.map.insert(irp, (pc, now)).map(|(p, _)| p);
         self.order.push_back((irp, now));
+        // Creates that were completed (`take`) leave their queue entry behind, and a live entry at
+        // the front keeps the stale ones behind it from being popped until it expires: bound the
+        // queue by the live creates, not by the create rate over the timeout.
+        if self.order.len() > 2 * self.map.len() + 1024 {
+            let map = &self.map;
+            self.order
+                .retain(|(i, at)| map.get(i).is_some_and(|(_, t)| t == at));
+        }
         old
+    }
+
+    /// Returns capacity that a burst grew and that is no longer needed.
+    pub fn shrink_if_sparse(&mut self) {
+        shrink_map(&mut self.map);
+        shrink_deque(&mut self.order);
     }
 
     pub fn take(&mut self, irp: u64) -> Option<PendingCreate> {

@@ -316,6 +316,78 @@ fn run_drains_the_channel_then_stops_when_the_sender_is_gone() {
 }
 
 #[test]
+fn attribution_and_container_stats_are_reported_when_enabled() {
+    let mut w = Worker::new(WorkerConfig::default(), state());
+    w.enable_attribution();
+    for ev in lifecycle() {
+        w.handle(&ev, &mut |_| {});
+    }
+    w.finish(&mut |_| {});
+    let busiest = w.stats.busiest.clone().expect("a second was seen");
+    assert!(busiest.total >= 1 && !busiest.top.is_empty(), "{busiest:?}");
+    assert!(
+        w.stats.containers.iter().any(|c| c.name == "file.keys")
+            && w.stats.containers.iter().any(|c| c.name == "processes"),
+        "{:?}",
+        w.stats.containers
+    );
+    // Off by default: no per-event cost and no summary.
+    let mut off = Worker::new(WorkerConfig::default(), state());
+    for ev in lifecycle() {
+        off.handle(&ev, &mut |_| {});
+    }
+    off.finish(&mut |_| {});
+    assert!(off.stats.busiest.is_none());
+}
+
+#[test]
+fn the_monitor_runs_on_tick_and_sees_queue_numbers_and_containers() {
+    use std::sync::{Arc, Mutex};
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut w = Worker::new(WorkerConfig::default(), state());
+    let sink = Arc::clone(&seen);
+    w.set_monitor(move |t| {
+        sink.lock().unwrap().push((
+            t.queue_bytes,
+            t.queue_len,
+            t.queue_peak_bytes,
+            t.received,
+            t.containers.len(),
+        ));
+    });
+    for ev in lifecycle() {
+        w.handle(&ev, &mut |_| {});
+    }
+    w.tick(11, 2, 33);
+    let got = seen.lock().unwrap().clone();
+    assert_eq!(got.len(), 1);
+    assert_eq!((got[0].0, got[0].1, got[0].2, got[0].3), (11, 2, 33, 5));
+    assert!(got[0].4 >= 10, "containers reported: {}", got[0].4);
+
+    // Without a monitor a tick does nothing (and does not walk the containers).
+    let mut quiet = Worker::new(WorkerConfig::default(), state());
+    quiet.tick(0, 0, 0);
+}
+
+#[test]
+fn heap_compaction_is_opt_in_and_skipped_while_a_backlog_is_queued() {
+    let mut w = Worker::new(WorkerConfig::default(), state());
+    w.compact_heap(0);
+    assert_eq!(w.stats.heap_compactions, 0, "off by default");
+    w.set_heap_compaction(true);
+    w.compact_heap(10 * 1024 * 1024);
+    assert_eq!(
+        w.stats.heap_compactions, 0,
+        "a backlog means the callback is busy"
+    );
+    w.compact_heap(1000);
+    assert_eq!(w.stats.heap_compactions, 1);
+    w.set_heap_compaction(false);
+    w.compact_heap(0);
+    assert_eq!(w.stats.heap_compactions, 1);
+}
+
+#[test]
 fn rundown_seeds_the_table_so_later_events_resolve_the_process_name() {
     let mut w = Worker::new(WorkerConfig::default(), state());
     // ProcessRundown (id 15) v2 has the same layout as ProcessStart v4.

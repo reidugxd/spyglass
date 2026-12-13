@@ -9,6 +9,11 @@ license.workspace = true
 name = "spyglass"
 path = "src/main.rs"
 
+[features]
+# Installs a counting global allocator (live/peak heap bytes in --stats and --mem-log). Off by
+# default: the published benchmark numbers come from the default build.
+mem-profile = []
+
 [dependencies]
 etw-core = { path = "../etw-core" }
 tracer-engine = { path = "../tracer-engine" }

@@ -7,7 +7,12 @@ use windows::Win32::Storage::FileSystem::QueryDosDeviceW;
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
-use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+use windows::Win32::System::Memory::{
+    GetProcessHeap, HEAP_FLAGS, HEAP_SUMMARY, HeapCompact, HeapSummary,
+};
+use windows::Win32::System::ProcessStatus::{
+    GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
@@ -110,15 +115,91 @@ pub fn snapshot_processes() -> Result<Vec<ProcessEntry>> {
     Ok(out)
 }
 
+/// Memory of this process, in bytes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MemInfo {
+    /// Pages resident right now.
+    pub working_set: u64,
+    /// Highest working set so far.
+    pub peak_working_set: u64,
+    /// Committed private memory (heap, stacks, ...): what the process holds even if paged out.
+    /// Separates "memory we hold" from "memory that is merely resident".
+    pub private_bytes: u64,
+}
+
+/// Working set (current and peak) and private bytes of this process.
+pub fn memory_info() -> Option<MemInfo> {
+    let mut c = PROCESS_MEMORY_COUNTERS_EX {
+        cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+        ..PROCESS_MEMORY_COUNTERS_EX::default()
+    };
+    // SAFETY: `PROCESS_MEMORY_COUNTERS_EX` begins with a `PROCESS_MEMORY_COUNTERS` (the
+    // documented way to ask for `PrivateUsage`); `c.cb` is the size of the larger struct, `c`
+    // outlives the call and GetCurrentProcess is a pseudo-handle.
+    unsafe {
+        GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            (&raw mut c).cast::<PROCESS_MEMORY_COUNTERS>(),
+            c.cb,
+        )
+    }
+    .ok()?;
+    Some(MemInfo {
+        working_set: c.WorkingSetSize as u64,
+        peak_working_set: c.PeakWorkingSetSize as u64,
+        private_bytes: c.PrivateUsage as u64,
+    })
+}
+
+/// The default process heap (the one Rust's system allocator uses on Windows), in bytes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HeapInfo {
+    /// Bytes handed out and not freed.
+    pub allocated: u64,
+    /// Bytes the heap has committed from the OS: `committed - allocated` is what the allocator
+    /// holds for reuse (free blocks, fragmentation, headers) and has not returned.
+    pub committed: u64,
+    pub reserved: u64,
+}
+
+/// Allocated / committed / reserved bytes of the process heap (`HeapSummary`). It takes the heap
+/// lock and walks the heap's segments, so call it about once a second, not per event.
+pub fn process_heap_info() -> Option<HeapInfo> {
+    // SAFETY: GetProcessHeap has no preconditions; the handle stays valid for the whole process
+    // and is not ours to close.
+    let heap = unsafe { GetProcessHeap() }.ok()?;
+    let mut s = HEAP_SUMMARY {
+        cb: size_of::<HEAP_SUMMARY>() as u32,
+        ..HEAP_SUMMARY::default()
+    };
+    // SAFETY: `heap` is the live process heap, `s.cb` is set and `s` outlives the call.
+    if !unsafe { HeapSummary(heap, 0, &mut s) }.as_bool() {
+        return None;
+    }
+    Some(HeapInfo {
+        allocated: s.cbAllocated as u64,
+        committed: s.cbCommitted as u64,
+        reserved: s.cbReserved as u64,
+    })
+}
+
+/// Asks the process heap to coalesce adjacent free blocks and decommit large free ranges
+/// (`HeapCompact`), returning the size of the largest free block. M5.1 measured the heap holding
+/// 8-11 MB committed for 0.2-1.5 MB allocated after event bursts: the allocator does not give a
+/// burst's memory back by itself. It takes the heap lock for the duration of the call, so call it
+/// about once a second at most.
+pub fn compact_process_heap() -> Option<usize> {
+    // SAFETY: GetProcessHeap has no preconditions; the handle stays valid for the whole process
+    // and is not ours to close.
+    let heap = unsafe { GetProcessHeap() }.ok()?;
+    // SAFETY: `heap` is the live process heap; flags 0 is the documented default.
+    let largest = unsafe { HeapCompact(heap, HEAP_FLAGS(0)) };
+    (largest != 0).then_some(largest)
+}
+
 /// Memory of this process as `(current, peak)` working set in bytes.
 pub fn working_set_bytes() -> Option<(u64, u64)> {
-    let mut c = PROCESS_MEMORY_COUNTERS {
-        cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
-        ..PROCESS_MEMORY_COUNTERS::default()
-    };
-    // SAFETY: `c.cb` is set and `c` outlives the call; GetCurrentProcess is a pseudo-handle.
-    unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) }.ok()?;
-    Some((c.WorkingSetSize as u64, c.PeakWorkingSetSize as u64))
+    memory_info().map(|m| (m.working_set, m.peak_working_set))
 }
 
 /// Maps kernel NT paths (`\Device\HarddiskVolume3\...`) to DOS paths (`C:\...`).
@@ -288,6 +369,19 @@ mod tests {
     fn working_set_reports_plausible_numbers() {
         let (now, peak) = working_set_bytes().unwrap();
         assert!(now > 1024 * 1024 && peak >= now, "now={now} peak={peak}");
+    }
+
+    #[test]
+    fn the_process_heap_can_be_summarized_and_compacted() {
+        // The process heap is shared by every test thread, so only properties that other threads
+        // cannot change are asserted (no comparisons of sizes before and after).
+        let info = process_heap_info().unwrap();
+        assert!(info.allocated > 0 && info.committed >= info.allocated);
+        assert!(info.reserved >= info.committed);
+        let garbage: Vec<Vec<u8>> = (0..20_000).map(|i| vec![i as u8; 200]).collect();
+        drop(garbage);
+        assert!(compact_process_heap().is_some(), "compaction must work");
+        assert!(process_heap_info().is_some());
     }
 
     #[test]

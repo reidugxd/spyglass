@@ -1,0 +1,16 @@
+﻿mem-log: 24 lines; working set max 20.4 MB at t=11.0 s, last 12.7 MB; private max 15.4 MB; heap live max 5.7 MB
+process heap (OS view): committed max 11.9 MB (allocated then 6.0 MB, at t=11.0 s); at the last line committed 10.6 MB, allocated 1.4 MB; private max 15.4 MB
+queue peak bytes 8388608; drops at the end: file 98220 registry 34112 process 662
+containers at the line with the highest working set (name len cap est_bytes), biggest first:
+  file.tombstones        len=2493     cap=7161     ~264 KB
+  reg.tombstones         len=2895     cap=7120     ~262 KB
+  file.tombstones.order  len=4806     cap=8192     ~192 KB
+  reg.tombstones.order   len=6832     cap=8192     ~192 KB
+  file.keys              len=983      cap=3476     ~128 KB
+  processes              len=444      cap=894      ~127 KB
+  file.interner          len=962      cap=1629     ~109 KB
+  file.keys.order        len=2110     cap=2244     ~35 KB
+busiest second: 2026-12-13T22:00:10.000000Z total=90277 file=39719 registry=48441 process=2117 pids=95
+  pid 31696 RuntimeBroker.exe file=8316 registry=7734 process=0
+  pid 14568 MsMpEng.exe file=10761 registry=0 process=0
+  pid 9580 git.exe file=464 registry=5581 process=49

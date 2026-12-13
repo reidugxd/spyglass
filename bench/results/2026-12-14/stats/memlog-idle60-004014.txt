@@ -1,0 +1,16 @@
+﻿mem-log: 58 lines; working set max 17.5 MB at t=30.8 s, last 13.5 MB; private max 12.1 MB; heap live max 0.5 MB
+process heap (OS view): committed max 5.5 MB (allocated then 0.4 MB, at t=31.8 s); at the last line committed 5.0 MB, allocated 0.4 MB; private max 12.1 MB
+queue peak bytes 5463082; drops at the end: file 0 registry 0 process 0
+containers at the line with the highest working set (name len cap est_bytes), biggest first:
+  processes              len=356      cap=443      ~73 KB
+  processes.current      len=356      cap=446      ~12 KB
+  reg.keys.order         len=0        cap=0        ~0 KB
+  reg.keys               len=0        cap=0        ~0 KB
+  file.pending.order     len=0        cap=0        ~0 KB
+  reg.tombstones         len=0        cap=0        ~0 KB
+  state.queue            len=0        cap=0        ~0 KB
+  reg.interner           len=0        cap=0        ~0 KB
+busiest second: 2026-12-13T22:43:09.000000Z total=40457 file=15046 registry=25226 process=185 pids=27
+  pid 3376 MoUsoCoreWorker.exe file=9112 registry=19880 process=71
+  pid 13724 powershell.exe file=4355 registry=2130 process=113
+  pid 11260 svchost.exe file=4 registry=2678 process=0

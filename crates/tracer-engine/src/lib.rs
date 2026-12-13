@@ -2,6 +2,7 @@
 //!
 //! Flow: `OwnedEvent` -> TDH decode -> `normalize` (+ `state`) -> `filter` -> sink.
 
+pub mod attribution;
 pub mod filter;
 pub mod model;
 pub mod normalize;

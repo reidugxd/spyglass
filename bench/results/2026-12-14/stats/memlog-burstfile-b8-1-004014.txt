@@ -1,0 +1,16 @@
+﻿mem-log: 24 lines; working set max 16.1 MB at t=6.1 s, last 11.8 MB; private max 10.7 MB; heap live max 2.1 MB
+process heap (OS view): committed max 10.8 MB (allocated then 1.4 MB, at t=9.2 s); at the last line committed 10.6 MB, allocated 0.9 MB; private max 10.7 MB
+queue peak bytes 8388608; drops at the end: file 76745 registry 13948 process 276
+containers at the line with the highest working set (name len cap est_bytes), biggest first:
+  file.interner          len=1670     cap=1765     ~172 KB
+  file.tombstones        len=1704     cap=3337     ~123 KB
+  file.tombstones.order  len=1772     cap=3800     ~89 KB
+  processes              len=349      cap=448      ~73 KB
+  reg.tombstones         len=982      cap=1792     ~66 KB
+  file.keys              len=1551     cap=1786     ~66 KB
+  file.keys.order        len=2698     cap=4000     ~63 KB
+  file.pending.order     len=0        cap=2048     ~48 KB
+busiest second: 2026-12-13T22:40:20.000000Z total=55853 file=53083 registry=2770 process=0 pids=13
+  pid 38184 burstgen.exe file=39822 registry=0 process=0
+  pid 4 System file=10536 registry=0 process=0
+  pid 11260 svchost.exe file=4 registry=2678 process=0

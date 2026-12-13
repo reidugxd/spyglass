@@ -1,0 +1,15 @@
+﻿mem-log: 24 lines; working set max 24.4 MB at t=5.0 s, last 16.2 MB; private max 18.3 MB; heap live max 9.7 MB
+queue peak bytes 8388608; drops at the end: file 87889 registry 18509 process 1063
+containers at the line with the highest working set (name len cap est_bytes), biggest first:
+  file.pending.order     len=9116     cap=16384    ~384 KB
+  file.interner          len=1912     cap=3584     ~220 KB
+  file.keys              len=2283     cap=3584     ~132 KB
+  processes              len=464      cap=896      ~127 KB
+  file.tombstones.order  len=3618     cap=4096     ~96 KB
+  reg.tombstones         len=1081     cap=1791     ~66 KB
+  file.tombstones        len=1068     cap=1749     ~64 KB
+  file.keys.order        len=2554     cap=4096     ~64 KB
+busiest second: 2026-12-13T21:25:24.000000Z total=75812 file=22836 registry=51407 process=1569 pids=101
+  pid 14568 MsMpEng.exe file=7715 registry=0 process=0
+  pid 30448 git.exe file=582 registry=5573 process=24
+  pid 10924 git.exe file=470 registry=5581 process=49

@@ -5,6 +5,8 @@ pub mod file;
 pub mod process;
 pub mod registry;
 
+pub use capped::ContainerStat;
+
 use crate::model::Event;
 use crate::normalize::file::finish_create;
 use etw_core::winutil::DosDevices;
@@ -57,6 +59,9 @@ impl State {
     pub fn maintain(&mut self, now: Instant) {
         self.files.table.expire_tombstones(now);
         self.registry.expire_tombstones(now);
+        self.files.table.shrink_if_sparse();
+        self.files.pending.shrink_if_sparse();
+        self.registry.shrink_if_sparse();
         for pc in self.files.pending.drain_expired(now, PENDING_TIMEOUT) {
             let e = finish_create(self, pc, None, None, None);
             self.queue.push(e);
@@ -94,5 +99,22 @@ impl State {
             pending: self.files.pending.len(),
             ..self.files.table.sizes()
         }
+    }
+
+    /// Length, capacity and estimated heap bytes of every container the engine keeps between
+    /// events (for `--stats` and `--mem-log`). Not free (it walks the interners): once a second.
+    pub fn containers(&self) -> Vec<ContainerStat> {
+        let mut v = Vec::with_capacity(20);
+        self.processes.stats(&mut v);
+        self.files.table.containers(&mut v);
+        self.files.pending.stats(&mut v);
+        self.registry.containers(&mut v);
+        v.push(ContainerStat {
+            name: "state.queue",
+            len: self.queue.len(),
+            cap: self.queue.capacity(),
+            est_bytes: capped::deque_bytes::<Event>(self.queue.capacity()),
+        });
+        v
     }
 }

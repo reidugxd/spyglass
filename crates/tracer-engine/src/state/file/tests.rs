@@ -58,6 +58,102 @@ fn learn_key_makes_later_object_less_reads_resolve() {
 }
 
 #[test]
+fn key_counters_split_object_hits_fallback_hits_and_misses() {
+    let mut t = FileTable::new(100);
+    t.on_create(1, r"C:\a", 1);
+    t.name_created(7, r"C:\b");
+    // by object / by key (fallback) / key known by neither / no key at all
+    assert!(t.lookup(1, Some(99)).is_some());
+    assert!(t.lookup(2, Some(7)).is_some());
+    assert!(t.lookup(2, Some(99)).is_none());
+    assert!(t.lookup(2, None).is_none());
+    let s = t.sizes().key_stats;
+    assert_eq!(
+        (
+            s.lookups,
+            s.by_object,
+            s.by_key,
+            s.unresolved_with_key,
+            s.unresolved_no_key
+        ),
+        (4, 1, 1, 1, 1)
+    );
+    assert_eq!(
+        s.fallback_age,
+        [1, 0, 0, 0],
+        "the key was the newest insert"
+    );
+    assert_eq!(s.inserts_name_create, 1);
+}
+
+#[test]
+fn fallback_hits_are_bucketed_by_the_age_of_the_key() {
+    let mut t = FileTable::new(50_000);
+    t.name_created(1, r"C:\old");
+    for k in 100..(100 + 5_000u64) {
+        t.name_created(k, r"C:\other"); // 5 000 newer inserts
+    }
+    assert!(t.lookup(2, Some(1)).is_some());
+    assert_eq!(t.sizes().key_stats.fallback_age, [0, 0, 1, 0]);
+}
+
+#[test]
+fn name_delete_and_learn_and_rename_are_counted() {
+    let mut t = FileTable::new(100);
+    let p: Arc<str> = Arc::from(r"C:\x");
+    t.learn_key(5, &p);
+    t.learn_key(5, &p); // same path: not a new insert
+    t.name_deleted(5);
+    t.name_deleted(5);
+    t.on_create(1, r"C:\x", 1);
+    t.set_object_path(1, Some(9), r"C:\y");
+    let s = t.sizes().key_stats;
+    assert_eq!((s.inserts_learn, s.inserts_rename), (1, 1));
+    assert_eq!((s.name_delete_hit, s.name_delete_miss), (1, 1));
+}
+
+#[test]
+fn the_key_map_has_its_own_smaller_cap() {
+    let mut t = FileTable::new(DEFAULT_CAP);
+    for k in 0..(KEY_CAP as u64 + 4_000) {
+        t.name_created(k, r"C:\x");
+    }
+    let s = t.sizes();
+    assert_eq!(s.keys, KEY_CAP);
+    assert!(s.evictions >= 4_000, "{s:?}");
+    // A small test table keeps its small cap.
+    let mut small = FileTable::new(10);
+    for k in 0..50u64 {
+        small.name_created(k, r"C:\x");
+    }
+    assert_eq!(small.sizes().keys, 10);
+}
+
+#[test]
+fn pending_queue_is_bounded_by_live_creates_not_by_the_create_rate() {
+    let mut p = PendingCreates::default();
+    let now = Instant::now();
+    // Creates that complete at once leave a stale queue entry each, behind a live one that never expires here.
+    p.insert(1, pc(1), now);
+    for irp in 2..50_000u64 {
+        p.insert(irp, pc(irp), now);
+        p.take(irp);
+    }
+    assert_eq!(p.len(), 1);
+    assert!(
+        p.order.len() <= 2 + 1024 + 1,
+        "queue grew to {}",
+        p.order.len()
+    );
+    // The live one is still there and still expires normally.
+    assert_eq!(
+        p.drain_expired(now + Duration::from_secs(60), PENDING_TIMEOUT)
+            .len(),
+        1
+    );
+}
+
+#[test]
 fn equal_paths_share_one_allocation() {
     let mut t = FileTable::new(100);
     t.on_create(1, r"C:\same", 1);

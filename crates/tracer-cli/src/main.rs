@@ -1,3 +1,5 @@
+mod heap;
+mod memlog;
 mod output;
 
 use anyhow::{Context, Result};
@@ -7,6 +9,7 @@ use etw_core::provider::{
     FILE_EVENT_IDS_NO_STATUS, KERNEL_FILE, KERNEL_PROCESS, KERNEL_REGISTRY, Provider, process_kw,
 };
 use etw_core::session::{SessionConfig, stop_session_by_name};
+use etw_core::time::filetime_to_rfc3339;
 use etw_core::trace::LiveTrace;
 use etw_core::winutil::{DosDevices, snapshot_processes};
 use etw_core::{GUID, console, elevation};
@@ -111,6 +114,16 @@ struct Cli {
     /// scripts use it instead of injecting Ctrl+C into a hidden console.
     #[arg(long, hide = true, value_name = "FILE")]
     stop_file: Option<PathBuf>,
+
+    /// Measurement aid: write one JSON line per second to FILE (working set, private bytes, heap,
+    /// queue, container sizes, events/s per provider, the busiest processes). See memlog.rs.
+    #[arg(long, hide = true, value_name = "FILE")]
+    mem_log: Option<PathBuf>,
+
+    /// Measurement aid: do not compact the process heap once a second (on by default: the allocator
+    /// otherwise keeps the memory of event bursts committed, 8-11 MB in the M5.1 measurements).
+    #[arg(long, hide = true)]
+    no_heap_compact: bool,
 
     /// Hidden: decode registry value data. The kernel supplies no value data on this Windows build,
     /// so using it only prints a warning (the decoder is kept for builds that do supply data).
@@ -227,6 +240,14 @@ fn run_cli() -> Result<ExitCode> {
         None => None,
     };
 
+    let mem_log_file = match &cli.mem_log {
+        Some(path) => Some(
+            File::create(path)
+                .with_context(|| format!("cannot create the --mem-log file {}", path.display()))?,
+        ),
+        None => None,
+    };
+
     let _cleanup = CleanupGuard; // declared before `trace` so it drops after it
     let cfg = SessionConfig::new(SESSION_NAME);
     let stream = EventStream {
@@ -235,6 +256,8 @@ fn run_cli() -> Result<ExitCode> {
         exclude_pid: std::process::id(),
     };
     let (mut trace, rx) = LiveTrace::start_streaming(&cfg, &providers, &stream)?;
+    let mem_log =
+        mem_log_file.map(|f| memlog::MemLog::new(f, trace.counters(), cli.output.clone()));
     let started = Instant::now();
     let session_ready = started.duration_since(t_main);
     eprintln!("spyglass: session '{SESSION_NAME}' running (Ctrl+C to stop)");
@@ -291,10 +314,19 @@ fn run_cli() -> Result<ExitCode> {
         kinds,
     };
     let raw = cli.raw;
+    let want_stats = cli.stats;
+    let heap_compact = !cli.no_heap_compact;
     let decode = std::thread::Builder::new()
         .name("spyglass-decode".into())
         .spawn(move || -> (WorkerStats, u64, bool) {
             let mut worker = Worker::new(worker_cfg, state);
+            worker.set_heap_compaction(heap_compact);
+            match mem_log {
+                Some(mut log) => worker.set_monitor(move |t| log.log(t)),
+                // --stats names the busiest second: that needs the per-event attribution.
+                None if want_stats => worker.enable_attribution(),
+                None => {}
+            }
             let (mut sink, hidden, failed) = make_sink(out_file, format, style, raw);
             run(&rx, &mut worker, sink.as_mut());
             (
@@ -434,6 +466,24 @@ fn print_stats(
         w.tables.interned,
         w.tables.evictions
     );
+    let k = &w.tables.key_stats;
+    eprintln!(
+        "filekey: lookups={} by_object={} by_key_fallback={} unresolved_with_key={} unresolved_no_key={} | fallback_age(inserts since learned) <1k={} <4k={} <16k={} >=16k={} | key_inserts: name_create={} learn={} rename={} | name_delete: hit={} miss={}",
+        k.lookups,
+        k.by_object,
+        k.by_key,
+        k.unresolved_with_key,
+        k.unresolved_no_key,
+        k.fallback_age[0],
+        k.fallback_age[1],
+        k.fallback_age[2],
+        k.fallback_age[3],
+        k.inserts_name_create,
+        k.inserts_learn,
+        k.inserts_rename,
+        k.name_delete_hit,
+        k.name_delete_miss
+    );
     eprintln!(
         "registry keys: added={} closed={} | tables: keys={} (peak {}) tombstones={} interned={} evictions={}",
         w.keys.added,
@@ -451,11 +501,78 @@ fn print_stats(
     for (k, n) in &w.failures_by_event {
         eprintln!("  decode failure: {k} x{n}");
     }
-    if let Some((now, peak)) = etw_core::winutil::working_set_bytes() {
+    eprintln!(
+        "drops by provider: process={} file={} registry={} other={}",
+        c.drops[0], c.drops[1], c.drops[2], c.drops[3]
+    );
+    const MB: f64 = 1024.0 * 1024.0;
+    if !w.containers.is_empty() {
+        let total: usize = w.containers.iter().map(|c| c.est_bytes).sum();
         eprintln!(
-            "memory: working_set={:.1} MB peak_working_set={:.1} MB (this process, at exit)",
-            now as f64 / (1024.0 * 1024.0),
-            peak as f64 / (1024.0 * 1024.0)
+            "containers at exit (len/cap, ESTIMATED bytes; a container never gives capacity back): total ~{:.1} MB",
+            total as f64 / MB
+        );
+        for c in &w.containers {
+            eprintln!(
+                "  {:<22} len={:<8} cap={:<8} ~{:.2} MB",
+                c.name,
+                c.len,
+                c.cap,
+                c.est_bytes as f64 / MB
+            );
+        }
+    }
+    if let Some(b) = &w.busiest {
+        eprintln!(
+            "busiest second (events received, by event time): {} total={} process={} file={} registry={} other={} distinct_pids={}",
+            filetime_to_rfc3339(b.start_ticks()),
+            b.total,
+            b.by_provider[0],
+            b.by_provider[1],
+            b.by_provider[2],
+            b.by_provider[3],
+            b.distinct_pids
+        );
+        for p in &b.top {
+            eprintln!(
+                "  pid {} {} process={} file={} registry={} other={}",
+                p.pid,
+                p.name.as_deref().unwrap_or("?"),
+                p.by_provider[0],
+                p.by_provider[1],
+                p.by_provider[2],
+                p.by_provider[3]
+            );
+        }
+    }
+    if let Some(m) = etw_core::winutil::memory_info() {
+        eprintln!(
+            "memory: working_set={:.1} MB peak_working_set={:.1} MB private={:.1} MB (this process, at exit)",
+            m.working_set as f64 / MB,
+            m.peak_working_set as f64 / MB,
+            m.private_bytes as f64 / MB
+        );
+    }
+    eprintln!(
+        "heap compaction: runs={} total={:.1} ms longest={:.2} ms",
+        w.heap_compactions,
+        w.heap_compact_ns as f64 / 1e6,
+        w.heap_compact_max_ns as f64 / 1e6
+    );
+    if let Some(h) = etw_core::winutil::process_heap_info() {
+        eprintln!(
+            "process heap (OS view): allocated={:.1} MB committed={:.1} MB reserved={:.1} MB",
+            h.allocated as f64 / MB,
+            h.committed as f64 / MB,
+            h.reserved as f64 / MB
+        );
+    }
+    if let Some(h) = heap::heap_stats() {
+        eprintln!(
+            "heap (counting allocator): live={:.1} MB peak={:.1} MB allocations={}",
+            h.live as f64 / MB,
+            h.peak as f64 / MB,
+            h.allocs
         );
     }
     eprintln!(
@@ -631,6 +748,23 @@ mod tests {
         let arg = cmd
             .get_arguments()
             .find(|a| a.get_id() == "channel_capacity")
+            .unwrap();
+        assert!(arg.is_hide_set());
+    }
+
+    #[test]
+    fn mem_log_is_a_hidden_path_option() {
+        use clap::CommandFactory;
+        let cli = Cli::parse_from(["spyglass", "--mem-log", "m.jsonl"]);
+        assert_eq!(
+            cli.mem_log.as_deref(),
+            Some(std::path::Path::new("m.jsonl"))
+        );
+        assert!(Cli::parse_from(["spyglass"]).mem_log.is_none());
+        let cmd = Cli::command();
+        let arg = cmd
+            .get_arguments()
+            .find(|a| a.get_id() == "mem_log")
             .unwrap();
         assert!(arg.is_hide_set());
     }

@@ -177,3 +177,143 @@ Hand-built payloads through the real TDH, normalizer and tables on one thread (r
 
 Process Monitor (not installed, so no comparison number exists); other machines, HDDs, or Windows builds; runs longer than 10 minutes; a quiet machine; cold start while the system is loaded;
 per-process attribution of the ambient event rate; decode cost on workloads with large payloads; the live pretty renderer (reviewed by the owner on a real console, outside these numbers).
+
+## 9. M5.1 Phase B: where the memory goes (INTERIM: measurements only, no fix made yet)
+
+Same machine and day as above (2026-12-13, 23:25-23:47). Binary: commit c1c2a40 plus the uncommitted M5.1 instrumentation, built with
+`--features mem-profile` (counting allocator; every other build option unchanged) except the A/B, which compares the plain M4 (`2246d81`) and
+M5 (`c1c2a40`) binaries. Commands: `bench.ps1 -Sections burstfile,idle60 -MemLog`, `-Sections ab -ExeA <m4> -ExeB <m5>`,
+`-Sections build -SkipRipgrep -BuildOnly a,b -BuildReps 2`, `-Sections soak -MemLog` (summaries and timelines in `bench/results/2026-12-13/`;
+the M5.1 files are the ones with the `232516`, `233224` and `233459` suffixes and `summary-ab.md`).
+
+### 9.1 File burst with drops (burstgen: 8 threads create/write/read/delete files for 11 s; all ops, no `-p`, JSON to a file)
+| queue budget | run | file events/s (ETW) | drops | peak queue MB | WS max / last MB | private max MB | heap live max MB |
+|---|---|---|---|---|---|---|---|
+| 8 MB | #1 | 26,852 | 12.3 % | 8.0 | 24.4 / 16.2 | 18.3 | 9.7 |
+| 8 MB | #2 | 23,043 | 4.3 % | 8.0 | 23.7 / 13.8 | 18.4 | 8.8 |
+| 64 MB | #1 | 23,303 | 0 | 9.4 | 26.1 / 13.9 | 21.0 | 10.0 |
+| 64 MB | #2 | 23,139 | 0 | 9.7 | 25.3 / 13.8 | 20.3 | 10.5 |
+
+- **The soak-1 event was NOT reproduced.** burstgen reaches 23-27k file events/s (the busiest second of the whole system, with ambient
+  load, was 66-76k events/s; its busiest process was burstgen with 33.7k file events in one second, then Defender and a PowerShell helper).
+  The "about 290k events/s" of soak 1 is an estimate from 2.9M drops in about 10 s and could not be measured or attributed after the fact.
+- At this rate the working set stays at 24-26 MB (about 10 fixed + queue/heap up to 10-12 + about 5 outside the heap) and falls back to 14-16 MB
+  within about 3 s of the end of the burst. The containers are small (estimated 2.4-2.7 MB in total at the end). **Hypotheses H1-H3 (tombstone
+  queue, pending creates, capacity never shrinking) cannot explain 250 MB at this rate**; they scale with the event rate and were not tested at
+  the rate of soak 1. What the data confirms: capacity is never given back (`file.tombstones.order` cap 32,768 and `file.pending.order` cap 8,192-32,768
+  stay after the burst; est. under 1 MB each).
+- After the burst the process does not return to its pre-burst size: 64 MB run #1: working set 9.4 MB at t = 1 s, 13.5-14.9 MB afterwards; private bytes
+  4.3 -> 8.3-9.3 MB; heap live 0.2 -> 2.6 MB (containers 2.3 MB of it); so about 4.4 MB stay, 2.4 MB of them live tables and about 2 MB held by the allocator or outside the heap.
+
+### 9.2 `FileKey` fallback (counters added in M5.1; "age" = inserts into the key map since the key was learned)
+| run | lookups | by FileObject | by FileKey (fallback) | key known to neither | fallback age <1k / <4k / <16k / >=16k | NameDelete hit / miss |
+|---|---|---|---|---|---|---|
+| soak 10 min, all ops | 137,934 | 103,588 | 920 (0.67 %) | 33,426 | 613 / 307 / 0 / 0 | 873 / 25 |
+| build (a) #1 | 88,955 | 70,856 | 1,386 (1.6 %) | 16,713 | 1,083 / 303 / 0 / 0 | 897 / 12 |
+| build (a) #2 | 118,500 | 75,158 | 677 (0.57 %) | 42,665 | 202 / 475 / 0 / 0 | 1,316 / 628 |
+| build (b) #1 | 54,206 | 53,235 | 14 (0.03 %) | 957 | 14 / 0 / 0 / 0 | 356 / 2 |
+| build (b) #2 | 54,283 | 53,308 | 8 (0.02 %) | 967 | 8 / 0 / 0 / 0 | 338 / 3 |
+| burst 8 MB #1 / #2 | 62,658 / 48,642 | 44,015 / 45,160 | 105 / 35 | 18,538 / 3,447 | 72/2/31/0 ; 10/0/25/0 | 1,384/134 ; 13/4,388 |
+| burst 64 MB #1 / #2 | 53,132 / 48,167 | 50,717 / 44,990 | 50 / 12 | 2,365 / 3,165 | 45/0/5/0 ; 8/0/4/0 | 15/7,637 ; 27/6,903 |
+
+- The fallback resolves 0.02-1.6 % of lookups. Of 3,207 fallback hits in all runs, **0 were 16k inserts old or older**, 65 (2 %, all in the synthetic burst, where one
+  burst inserts 13k keys in 12 s) were 4k-16k old, and the rest (98 %) were under 4k old.
+- A much larger loss is files that neither map knows: 19-36 % of lookups in the soak and the whole-system build (opened before the trace or by processes whose
+  names were never seen). No cap changes that; only a file rundown would.
+- Under create/delete churn (burstgen) `NameDelete` almost never finds its key (13-27 hits against 4,388-7,637 misses) while `NameCreate` inserts 11-13k keys: the key map then
+  fills at about 1k keys/s and only the cap removes entries. At rest `NameDelete` mostly hits (873 of 898). This is the likely mechanism of the slow fill seen in the M5 soak.
+- `Create` (12) carries no `FileKey`: a key is learned only from `NameCreate` or from the first Read/Write/path event of an object that already resolves. Refcounting keys
+  by FileObject therefore cannot start at the open; a key learned from `NameCreate` has no FileObject at all.
+- Under `-p`, `NameCreate`/`NameDelete` of unselected processes are skipped before decoding (only `Close`/`CloseKey` have a fast path), so deleted keys of other processes are never evicted.
+
+### 9.3 Idle: M4 against M5 (interleaved A,B,A,B; 5 runs per cell, 10 s each; ambient 8-10k events/s, one run 20k)
+| exe | helper PowerShell | median peak RAM MB | min-max | median ambient events/s |
+|---|---|---|---|---|
+| M4 | no | 13.4 | 12.7-19.6 | 9,194 |
+| M5 | no | 12.9 | 12.8-13.8 | 8,333 |
+| M4 | yes | 16.0 | 13.6-16.6 | 9,964 |
+| M5 | yes | 14.1 | 12.9-17.3 | 9,266 |
+
+- **No real growth between M4 and M5**: the two binaries are within noise of each other (M5 is not higher in any cell). The 12.6-14.1 MB (M4 notes) against 18.0 MB (M5 table)
+  is methodology: the M5 `rest` runs had 11-30k events/s of ambient load (the M4 notes 4-6k) and spawn a PowerShell helper during every run, which alone adds about 1-3 MB at the peak.
+  The one run at 20k events/s (M4 binary) peaked at 19.6 MB, in line with the peak following the ambient rate.
+- **Fixed part**: `-d 0` (no events at all) peaks at **10.1 MB** in both binaries, so two thirds of the 15 MB target is paid before the first event.
+- Where the idle megabytes go (60 s idle, mem-log, ambient 11.2k events/s): working set median 11.0 MB, private 5.7 MB, heap live 0.2 MB (peak 6.8 MB in the allocator counters:
+  event bursts shorter than the 1 s sample). So steady state is about 5 MB resident image/DLL pages + about 5 MB private memory outside the live heap + 0.2 MB of live data,
+  and the 20.3 MB peak is that plus up to about 7 MB of queued events during an ambient burst. (A `-d 0` run with the counting allocator was not made; the split of the fixed
+  private memory between allocator and other sources is not measured.)
+
+### 9.4 Soak, 10 minutes, all ops (mem-profile build, 0 drops, 9.7k events/s, peak queue 8.9 MB)
+- Working-set slope minutes 5-10: **+0.39 MB/min** (gate is +-0.2): the gate is NOT met. Median working set 12.2 MB (first 2 min) -> 16.2 MB (last 2 min).
+- What grew, as medians of the first and last 2 minutes: private 7.3 -> 11.5 MB (+4.2), live heap 1.1 -> 1.7 MB (+0.6), containers 0.5 -> 1.1 MB (+0.6), `FileKey` entries 167 -> 627.
+  **Most of the growth is private memory that is not live heap (+3.6 MB)**, i.e. memory the allocator holds after use, or something outside the heap; the tables are not the driver in this run
+  (the `FileKey` map ended with 635 entries, against 20,371 in the M5 soak 2 at 20k events/s).
+- Not yet separated: allocator retention/fragmentation (H4) against memory outside the heap such as ETW consumer buffers (H5). A committed-versus-allocated reading of the process heap is the next instrument.
+
+## 10. M5.1 Phase C: after the fixes (2026-12-14; results in `bench/results/2026-12-14/`)
+
+Binary: the M5.1 working tree (not yet committed). What changed in the code: `FileKey` map capped at 16,384 (was 50,000); `NameDelete` of unselected
+processes evicts its key without decoding; the queue budget is reserved from the payload length BEFORE the event is copied (a dropped event allocates
+nothing) and `footprint()` is fitted to the measured cost; the tombstone and pending-create queues are bounded by their live entries instead of by the
+event rate; sparse maps and queues give their capacity back once a second; the process heap is compacted once a second while the queue is nearly empty
+(`--no-heap-compact` turns it off). The first full run was cut short on purpose (the machine was needed), so `summary-run0-nocompact-ambient25k.md` is a
+valid burst/idle run WITHOUT compaction but at 25k events/s of ambient load; it is kept only as the run that first showed the heap probe numbers.
+
+### 10.1 The finding that moved the work: the process heap holds memory it does not use
+`HeapSummary` on the process heap (probe added in M5.1, in `--stats` and `--mem-log`, default build): **committed 7.9-11.6 MB for 0.2-1.5 MB allocated**, at idle and after
+bursts, with compaction off. The queue's burst memory is freed to the allocator and stays committed.
+
+### 10.2 Footprint fit (`cargo test --release -p etw-core real_memory_versus_budget -- --ignored`, queue filled to 64 MB)
+| payload | real MB for 64 MB accounted, before | after the fit |
+|---|---|---|
+| 24 B | x1.17 | x0.99 |
+| 64 B | x1.18 | x1.03 |
+| 128 B | x1.12 | x1.02 |
+| 256 B | x1.07 | x1.01 |
+
+The accounted cost per event is now about 15 % higher, so the same 64 MB budget holds correspondingly fewer events (441,505 instead of 524,288 events of 24 B).
+
+### 10.3 Compaction, quick A/B (same session, one run of each; NOT interleaved, ambient load differed)
+| | compaction ON | compaction OFF |
+|---|---|---|
+| idle 60 s, ambient events/s | 7,498 | 9,926 |
+| idle 60 s, peak RAM (`--stats`) / WS max / private max | 14.6 / 12.6 / 7.9 MB | 20.8 / 17.5 / 12.1 MB |
+| heap committed at exit | 1.9 MB | 5.0 MB |
+| burst, 4 runs: peak WS (sampled) | 26.3, 26.5, 28.1, 26.3 MB | 26.3, 25.9, 25.5, 28.2 MB |
+| cost | 58 runs, 0.9 ms in total (idle); 14 runs, 0.4 ms (burst) | - |
+
+The idle difference is in the direction of the fix but the two arms had different ambient load, so it is a hint, not a result. The burst peak is unchanged (it happens
+during the burst). Drops and ETW lost are the same in both arms (0 lost; drops only at the 8 MB budget, 6-13 %).
+
+### 10.4 Soak, 10 minutes, compaction ON (mem-profile build, 8.9k events/s, 0 drops, 0 ETW lost, decode 2.25 us/event, peak queue 17.8 MB)
+- Working-set slope, minutes 5-10: **+0.34 MB/min** by the external 1-s sampler (+0.25 MB/min by the `--mem-log` working set). The gate (+-0.2 MB/min) is **NOT met**;
+  it is also not clearly different from the +0.39 MB/min of the soak before the fixes (section 9.4). Median working set 12.6 -> 16.6 MB (first/last 2 minutes), peak at exit 33.8 MB.
+- Medians first -> last 2 minutes: private 7.2 -> 11.0 MB; process heap committed 4.6 -> 7.2 MB, allocated 0.9 -> 1.2 MB; containers (estimated) 0.4 -> 0.7 MB.
+  In minutes 5-10 the **heap commit is flat (-0.006 MB/min) while private bytes still grow +0.16 MB/min**: what keeps growing is not the heap (and not the tables:
+  `FileKey` map 441 -> 1,438 entries). Compaction did not stop the heap from holding committed-but-free memory (committed minus allocated 3.7 -> 6.0 MB with 530 compactions
+  of 7.4 ms in total). The source of the remaining growth is not identified; ETW's own consumer buffers are the untested candidate (`NumberOfBuffers` of the session was not recorded).
+- `FileKey` after the cap change: 142,676 lookups, 869 (0.6 %) by fallback, ages 561 under 1k and 308 under 4k, none older: the smaller cap lost nothing measurable.
+- `NameDelete`: 796 hits, 38 misses at rest.
+
+### 10.5 RAM at rest, default release build, compaction ON (5 runs per row; the ambient rate varied from 8k to 45k events/s during the session)
+| variant | ambient events/s | peak RAM MB (`--stats`) |
+|---|---|---|
+| idle (all ops, nothing printed) | 8,380 / 8,588 | 13.1 / 13.0 |
+| idle | 11,587 | 15.1 |
+| idle | 39,105 / 44,960 | 23.9 / 24.0 |
+| typical (JSON printed to a file), 5 runs at 7.7k-13.0k | | median 16.5, range 14.3-21.6 |
+
+Working set at exit 7.5-8.6 MB. **The target of 15 MB is met at idle only when the ambient load is about 8k events/s, and not for typical use (median 16.5 MB) or at
+high ambient load.** The target was not changed.
+
+### 10.6 Burst gate
+At the 8 MB budget the peak working set was 25.8-26.8 MB over 6 runs (the two in `summary-run0-nocompact-ambient25k.md` and the four of the A/B): 10.1 MB fixed (`-d 0`) + 8.0 MB queue + about 8.4 MB for everything else (documented fixed overhead F: allocator
+retention, tables of 2-3 MB, ETW buffers; not split further). The 64 MB budget was never filled (peak queue 10-14 MB: burstgen reaches only 23-31k file events/s here), so
+"within budget" is verified only for the 8 MB budget. The soak-1 burst (about 290k events/s) was never reproduced.
+
+### 10.7 Status of the M5.1 gate
+- **M5.1 is committed as PARTIAL.** Flat working set after warm-up (+-0.2 MB/min): **NOT met** (+0.25 to +0.34 MB/min). Open: find what grows outside the process heap.
+- Synthetic burst within budget + documented overhead: met at 8 MB with F = 8.4 MB; **UNTESTED at the default 64 MB budget** (the budget was never filled: the generator is slower than the decoder).
+- Idle 12.6-14.1 -> 18.0 MB: explained (ambient load and the helper process of the `rest` runs; M4 and M5 binaries are equal).
+- Unproven and kept on: heap compaction (hint at idle, no effect on the soak slope or the burst peak). Longest single compaction: not recorded in these runs (the `--stats`
+  line `longest=` was added afterwards).

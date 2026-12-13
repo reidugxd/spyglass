@@ -1,0 +1,16 @@
+﻿mem-log: 58 lines; working set max 22.9 MB at t=23.7 s, last 11.4 MB; private max 17.5 MB; heap live max 1.7 MB
+process heap (OS view): committed max 9.0 MB (allocated then 0.4 MB, at t=48.2 s); at the last line committed 9.0 MB, allocated 0.4 MB; private max 17.5 MB
+queue peak bytes 9218033; drops at the end: file 0 registry 0 process 0
+containers at the line with the highest working set (name len cap est_bytes), biggest first:
+  processes              len=383      cap=422      ~72 KB
+  processes.current      len=383      cap=427      ~12 KB
+  reg.keys.order         len=0        cap=0        ~0 KB
+  reg.keys               len=0        cap=0        ~0 KB
+  file.pending.order     len=0        cap=0        ~0 KB
+  reg.tombstones         len=0        cap=0        ~0 KB
+  state.queue            len=0        cap=0        ~0 KB
+  reg.interner           len=0        cap=0        ~0 KB
+busiest second: 2026-12-13T22:02:56.000000Z total=100699 file=11351 registry=88635 process=713 pids=75
+  pid 1120 svchost.exe file=0 registry=72722 process=0
+  pid 8624 nimdnsResponder.exe file=1 registry=3624 process=0
+  pid 6672 mDNSResponder.exe file=0 registry=3624 process=0

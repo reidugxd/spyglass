@@ -1,0 +1,45 @@
+﻿spyglass: session 'Spyglass-Trace' running (Ctrl+C to stop)
+startup (from main): session_ready=2.7 ms snapshot_done=70.9 ms first_event=151.5 ms
+--- stats (25.0 s) ---
+Kernel-Process        4981
+Kernel-File         763788
+Kernel-Registry     293459
+other                    0
+total              1062228  (42415 events/s)
+ETW lost: events=0 realtime_buffers=0 log_buffers=0
+channel: forwarded=923104 dropped=132994 self-excluded=6130 peak_queue=47226 peak_queue_mb=8.0
+decode: received=923104 skipped_prefilter=0 fast_closes=0 decoded=579092 no_schema=0 errors=0 undecoded_trailing=0 emitted=290462 filtered_out=0 hidden_by_default=0 busy=2.02s (2.19 us/event)
+file: op_end_skipped=344012 objects: added=70776 closed=58257 forgotten=12446 | tables: objects=73 (peak 219) keys=620 tombstones=161 pending=0 interned=806 evictions=0
+filekey: lookups=60341 by_object=36188 by_key_fallback=120 unresolved_with_key=24033 unresolved_no_key=0 | fallback_age(inserts since learned) <1k=41 <4k=5 <16k=74 >=16k=0 | key_inserts: name_create=10155 learn=624 rename=14 | name_delete: hit=9563 miss=1654
+registry keys: added=70379 closed=70351 | tables: keys=28 (peak 214) tombstones=1867 interned=29 evictions=0
+schema cache: hits=579073 misses=19 failures=0
+drops by provider: process=662 file=98220 registry=34112 other=0
+containers at exit (len/cap, ESTIMATED bytes; a container never gives capacity back): total ~0.9 MB
+  processes              len=439      cap=892      ~0.12 MB
+  processes.current      len=438      cap=896      ~0.02 MB
+  file.objects           len=73       cap=448      ~0.02 MB
+  file.objects.order     len=222      cap=324      ~0.00 MB
+  file.keys              len=620      cap=1792     ~0.06 MB
+  file.keys.order        len=744      cap=1372     ~0.02 MB
+  file.tombstones        len=161      cap=896      ~0.03 MB
+  file.tombstones.order  len=196      cap=1004     ~0.02 MB
+  file.interner          len=806      cap=896      ~0.08 MB
+  file.pending           len=0        cap=14       ~0.00 MB
+  file.pending.order     len=0        cap=1140     ~0.03 MB
+  reg.keys               len=28       cap=258      ~0.01 MB
+  reg.keys.order         len=879      cap=960      ~0.01 MB
+  reg.tombstones         len=1867     cap=7019     ~0.25 MB
+  reg.tombstones.order   len=2802     cap=8192     ~0.19 MB
+  reg.interner           len=29       cap=56       ~0.00 MB
+  state.queue            len=0        cap=0        ~0.00 MB
+busiest second (events received, by event time): 2026-12-13T22:00:10.000000Z total=90277 process=2117 file=39719 registry=48441 other=0 distinct_pids=95
+  pid 31696 RuntimeBroker.exe process=0 file=8316 registry=7734 other=0
+  pid 14568 MsMpEng.exe process=0 file=10761 registry=0 other=0
+  pid 9580 git.exe process=49 file=464 registry=5581 other=0
+  pid 24100 git.exe process=50 file=399 registry=5587 other=0
+  pid 2588 git.exe process=49 file=332 registry=5581 other=0
+memory: working_set=8.6 MB peak_working_set=26.8 MB private=3.3 MB (this process, at exit)
+process heap (OS view): allocated=0.3 MB committed=9.3 MB reserved=16.8 MB
+heap (counting allocator): live=0.0 MB peak=8.9 MB allocations=14731794
+callback panics caught: 0
+

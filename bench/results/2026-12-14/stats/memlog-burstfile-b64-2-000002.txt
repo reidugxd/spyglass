@@ -1,0 +1,16 @@
+﻿mem-log: 24 lines; working set max 21.4 MB at t=8.0 s, last 12.2 MB; private max 17.1 MB; heap live max 6.8 MB
+process heap (OS view): committed max 12.9 MB (allocated then 5.9 MB, at t=9.0 s); at the last line committed 10.6 MB, allocated 1.2 MB; private max 17.1 MB
+queue peak bytes 10592070; drops at the end: file 0 registry 0 process 0
+containers at the line with the highest working set (name len cap est_bytes), biggest first:
+  file.interner          len=1954     cap=3584     ~229 KB
+  file.tombstones.order  len=4433     cap=8192     ~192 KB
+  reg.tombstones.order   len=5714     cap=8192     ~192 KB
+  reg.tombstones         len=2621     cap=3520     ~130 KB
+  file.tombstones        len=2057     cap=3022     ~111 KB
+  processes              len=409      cap=448      ~77 KB
+  file.keys              len=805      cap=983      ~36 KB
+  file.objects.order     len=1142     cap=2240     ~35 KB
+busiest second: 2026-12-13T22:02:06.000000Z total=62799 file=49398 registry=13328 process=73 pids=47
+  pid 36248 burstgen.exe file=29625 registry=0 process=0
+  pid 4 System file=9079 registry=0 process=0
+  pid 2256 Discord.exe file=2365 registry=6364 process=0

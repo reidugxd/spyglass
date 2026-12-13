@@ -5,7 +5,7 @@
 
 ## 0. Current state (this repo copy is the only copy; read this first)
 
-M0-M5 are done (M5 is the working tree until the owner commits it); M6 (the live TUI) is next. Where this file still describes the plan, section 7 marks
+M0-M5 are done and committed. M5.1 (memory bounds) is committed as PARTIAL: **the flat-soak gate is NOT met and the 64 MB burst gate is UNTESTED** (its bullet below); M6 (the live TUI) is next. Where this file still describes the plan, section 7 marks
 what was finished and where reality differed. Evidence, numbers and raw observations are in
 `docs/ETW-NOTES.md` (the source of truth for anything about ETW behaviour on this machine).
 
@@ -60,6 +60,18 @@ Reality that differs from, or adds to, the original plan:
   grows ~1.3 MB/min between minutes 5 and 10 of a soak (the `FileKey` map fills toward its 50k cap; 20k entries, 27k interned strings, after
   10 min); bounded, but the plateau was not measured and may sit above the 15 MB target; a smaller `FileKey` cap would trade RAM for the
   resolution of files opened before the trace. (3) Idle RAM peak is 18.0 MB now against 12.6-14.1 MB in M4: M4 was measured at 4-6k events/s ambient, M5 at 11-30k (the peak follows the ambient event rate, set by queued bursts); not yet profiled further. (4) The owner reviews pretty mode on a real console and sends feedback before M6.
+- **M5.1 memory bounds (committed as PARTIAL; flat-soak gate NOT met, 64 MB burst gate UNTESTED; numbers and method in `docs/BENCHMARKS.md` sections 9-10, facts in ETW-NOTES "M5.1"):**
+  *Instruments added* (all hidden or off by default): `--mem-log FILE` (one JSON line per second), `--stats` container table (len/cap/est. bytes), busiest second
+  with its top processes, `FileKey` counters, process-heap probe (`HeapSummary`), optional counting allocator (`--features mem-profile`), `examples/burstgen.rs`,
+  and bench sections `burstfile`, `idle60`, `ab` plus `-MemLog`, `-SpyArgs`, `-BuildOnly`. *Changes:* `FileKey` cap 16,384 (no measured hit was older); `NameDelete`
+  of unselected processes evicts its key without decoding; queue budget reserved BEFORE the copy and `footprint()` fitted (x0.99-1.03 of real memory);
+  tombstone/pending queues bounded by live entries; sparse containers shrink once a second; `HeapCompact` once a second (`--no-heap-compact` to turn off).
+  *Findings:* the soak-1 burst (327 MB) was NOT reproduced (burstgen: 23-31k file events/s, working set 24-28 MB) and cannot be attributed (its stats were overwritten);
+  the M4 -> M5 idle jump (12.6-14.1 -> 18.0 MB) is methodology (ambient load and a helper process), the two binaries are equal; `-d 0` already peaks at 10.1 MB;
+  the process heap holds 8-11 MB committed for 0.2-1.5 MB allocated. *Gate:* flat soak NOT met (+0.25 to +0.34 MB/min against +-0.2; heap commit plateaus but private
+  bytes keep growing +0.16 MB/min from a source not yet identified, ETW buffers untested); burst within budget + overhead met at 8 MB (F = 8.4 MB), not testable at 64 MB.
+  Heap compaction is unproven (idle hint only). *Next if resumed:* record the ETW session's `NumberOfBuffers`, run an interleaved compaction ON/OFF A/B, then commit.
+  RAM at rest after the fixes: idle 13.0 MB at ~8.5k events/s ambient, 15.1 at 11.6k, 24 at 40k+; typical median 16.5 MB; the 15 MB target is unchanged.
 - **Bench tooling:** `bench/bench.ps1` (elevated; sections cold, stress, burst, rest, build, soak) writes only scrubbed summaries to
   `bench/results/<date>/`; raw JSONL traces live in `%TEMP%\spyglass-bench`, are deleted after extraction and must NEVER be committed
   (`.gitignore` covers `bench/results/**/*.jsonl`). It stops spyglass through the hidden `--stop-file <FILE>` flag (no console tricks).
@@ -438,6 +450,10 @@ Acceptance: `spyglass -p notepad.exe -o file --json | jq .` works end to end (ve
 logs, what was not measured), README with the Procmon comparison (qualitative: Procmon is not installed here) and the limitations, a
 demo-GIF placeholder (OBS or ScreenToGif), `--stats` startup stages, synthetic decode ceiling (442k/390k events/s release), CI release
 build step. Findings and open items: section 0. RAM is reported as two numbers and the 15 MB target was NOT tuned to fit.
+
+**M5.1 - Memory bounds: PARTIAL (committed).** Investigate-first plan (instruments, then measurements, then fixes) done; see section 0 for what
+changed, what was found and what is still open. **Gate status: flat soak NOT met; 64 MB budget burst UNTESTED (never filled); burst within budget + overhead met at 8 MB only.**
+`/code-review medium` was run and its six findings are fixed.
 
 **M6 - Live TUI ("the reel view"): NEXT.** Two crates. Everything that is not drawing code goes into a new crate,
 `crates/tracer-view`, shared with the desktop GUI (M7):

@@ -1,0 +1,16 @@
+﻿mem-log: 24 lines; working set max 20.4 MB at t=8.0 s, last 14.0 MB; private max 15.3 MB; heap live max 5.5 MB
+process heap (OS view): committed max 11.8 MB (allocated then 5.2 MB, at t=11.0 s); at the last line committed 4.6 MB, allocated 0.8 MB; private max 15.3 MB
+queue peak bytes 8388608; drops at the end: file 41375 registry 13205 process 83
+containers at the line with the highest working set (name len cap est_bytes), biggest first:
+  file.interner          len=2151     cap=3584     ~247 KB
+  file.tombstones.order  len=2854     cap=8192     ~192 KB
+  file.keys              len=1180     cap=3578     ~132 KB
+  file.tombstones        len=2414     cap=2646     ~97 KB
+  processes              len=354      cap=448      ~73 KB
+  reg.tombstones         len=1361     cap=1734     ~64 KB
+  reg.tombstones.order   len=1990     cap=2048     ~48 KB
+  file.keys.order        len=1648     cap=2160     ~34 KB
+busiest second: 2026-12-13T22:36:55.000000Z total=59428 file=55635 registry=3793 process=0 pids=24
+  pid 16908 burstgen.exe file=38610 registry=0 process=0
+  pid 4 System file=10316 registry=0 process=0
+  pid 30640 OneDrive.Sync.Service.exe file=6478 registry=0 process=0

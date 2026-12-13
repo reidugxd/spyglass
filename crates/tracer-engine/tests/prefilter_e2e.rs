@@ -426,6 +426,61 @@ fn close_layout_assumptions_match_the_manifest() {
 }
 
 #[test]
+fn name_delete_layout_matches_the_manifest() {
+    use etw_core::tdh::manifest_schema;
+    // The NameDelete fast path reads the FileKey as the first pointer of the payload without TDH.
+    let schema =
+        manifest_schema(&KERNEL_FILE.guid, 11, None).expect("NameDelete is in the manifest");
+    assert_eq!(
+        (schema.props[0].name.as_str(), schema.props[0].in_type),
+        ("FileKey", 16),
+        "{:?}",
+        schema.props.iter().map(|p| &p.name).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn create_carries_no_filekey_so_a_key_is_learned_only_later() {
+    use etw_core::tdh::manifest_schema;
+    // The M5.1 notes rely on this: no FileKey at Create, so keys cannot be reference-counted from the open.
+    let schema = manifest_schema(&KERNEL_FILE.guid, 12, None).expect("Create is in the manifest");
+    let names: Vec<&str> = schema.props.iter().map(|p| p.name.as_str()).collect();
+    assert!(
+        !names.contains(&"FileKey") && names.contains(&"FileObject"),
+        "{names:?}"
+    );
+}
+
+/// Kernel-File NameCreate / NameDelete: FileKey, FileName.
+fn file_name_event(id: u16, pid: u32, key: u64, name: &str, ts: i64) -> OwnedEvent {
+    let mut p = Vec::new();
+    p.extend(ptr(key));
+    p.extend(wstr(name));
+    file_event(id, 0, pid, ts, p)
+}
+
+#[test]
+fn a_name_delete_logged_under_another_pid_still_evicts_the_learned_key() {
+    let mut w = worker(&["tester.exe"], false, None);
+    feed(
+        &mut w,
+        vec![file_name_event(10, A, 0x77, &format!(r"{NT}\k.txt"), 1)],
+    );
+    assert_eq!(
+        w.state.sizes().keys,
+        1,
+        "the followed process learned the key"
+    );
+    feed(
+        &mut w,
+        vec![file_name_event(11, B, 0x77, &format!(r"{NT}\k.txt"), 2)],
+    );
+    assert_eq!(w.state.sizes().keys, 0, "evicted from the raw peek");
+    assert_eq!((w.stats.fast_closes, w.stats.skipped_prefilter), (1, 0));
+    assert_eq!(w.state.sizes().key_stats.name_delete_hit, 1);
+}
+
+#[test]
 fn a_file_close_logged_under_another_pid_still_evicts_the_tracked_entry() {
     for close in [
         file_close_v1 as fn(u32, u64, i64) -> OwnedEvent,

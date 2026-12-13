@@ -351,3 +351,19 @@ them. `-o reg -p __none__`: 63.4-63.9k events/s, CPU 0.27-0.52 s, peak RAM 31.5-
 decoding; `-o reg -p <pid>` and `-o reg`: 57.8-59.6k events/s, CPU 2.5-2.8 s, peak RAM 37.6-40.7 MB. RAM at rest: idle 13.6-13.9 MB peak,
 typical (JSON printed) 16.1-17.8 MB peak (the M5 report keeps these two numbers separate from the stress peak and does not adjust the
 15 MB target).
+
+## M5.1: FileKey, NameDelete and the process heap (2026-12-13/14; numbers in docs/BENCHMARKS.md sections 9-10)
+
+- **`Create` (12) has no `FileKey`** (checked against the manifest by a test): `FileObject` is its only identity. A key is learned from `NameCreate` (10), or from the first
+  Read/Write/DeletePath/RenamePath/SetLinkPath of an object that already resolves. So `FileKey` cannot be reference-counted from the open.
+- **`NameDelete` (11): `FileKey` is the first property, a pointer** (manifest test). Under `-p` the events of unselected processes are not decoded; `NameDelete` is handled like `Close`
+  (raw peek, eviction), because a key learned by a followed process may be deleted under any PID.
+- **Under create/delete churn `NameDelete` rarely finds its key** (burstgen: 13-27 hits against 4,388-7,637 misses, while `NameCreate` adds 11-13k keys in 12 s); at rest it mostly does
+  (873 of 898). Keys are then removed only by the cap, hence the smaller cap (16,384; none of 3,207 fallback hits was 16k inserts old).
+- **The fallback is a minor path and the real loss is elsewhere**: 0.02-1.6 % of lookups resolve by key, 19-36 % resolve by neither map (files opened before the trace or by processes
+  whose names were never seen). Only a file rundown would help.
+- **Process heap**: `HeapSummary` showed 8-11 MB committed for 0.2-1.5 MB allocated at idle and after bursts (the allocator keeps freed memory committed). `HeapCompact` once a
+  second (queue nearly empty) takes about 14 us per call and lowered the idle commit in one unmatched A/B; it did not change the soak's growth. The remaining growth (+0.16 MB/min of
+  private bytes) is outside the process heap and not identified (the ETW session's buffer count was not recorded).
+- **`--stats` and `--mem-log` fields**: `process heap (OS view)`, `heap compaction`, `filekey:` counters, the container table (len/cap/estimated bytes) and the busiest second with its
+  top processes. `--mem-log` lines are described in `crates/tracer-cli/src/memlog.rs`.

@@ -42,6 +42,21 @@ pub struct Counters {
     channel_drops: AtomicU64,
     /// Events dropped because they came from our own process.
     excluded_self: AtomicU64,
+    /// `channel_drops` split by provider (see [`provider_index`]).
+    drops: [AtomicU64; 4],
+}
+
+/// Slot of a provider in per-provider arrays: 0 Process, 1 File, 2 Registry, 3 anything else.
+pub fn provider_index(provider: &GUID) -> usize {
+    if *provider == KERNEL_PROCESS.guid {
+        0
+    } else if *provider == KERNEL_FILE.guid {
+        1
+    } else if *provider == KERNEL_REGISTRY.guid {
+        2
+    } else {
+        3
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -53,6 +68,8 @@ pub struct CounterSnapshot {
     pub forwarded: u64,
     pub channel_drops: u64,
     pub excluded_self: u64,
+    /// `channel_drops` per provider, indexed as [`provider_index`] (Process, File, Registry, other).
+    pub drops: [u64; 4],
 }
 
 impl CounterSnapshot {
@@ -85,6 +102,7 @@ impl Counters {
             forwarded: self.forwarded.load(Ordering::Relaxed),
             channel_drops: self.channel_drops.load(Ordering::Relaxed),
             excluded_self: self.excluded_self.load(Ordering::Relaxed),
+            drops: std::array::from_fn(|i| self.drops[i].load(Ordering::Relaxed)),
         }
     }
 }
@@ -141,9 +159,13 @@ impl Shared {
         if !sink.forward.contains(&hdr.ProviderId) {
             return;
         }
-        let slot = match sink.tx.try_send(OwnedEvent::from_record(rec)) {
+        // Budget first, copy second: an event that does not fit is dropped without any allocation.
+        let len = usize::from(rec.UserDataLength);
+        let slot = match sink.tx.try_send_with(len, || OwnedEvent::from_record(rec)) {
             Ok(()) => &self.counters.forwarded,
             Err(SendFailure::OverBudget | SendFailure::Disconnected) => {
+                self.counters.drops[provider_index(&hdr.ProviderId)]
+                    .fetch_add(1, Ordering::Relaxed);
                 &self.counters.channel_drops
             }
         };

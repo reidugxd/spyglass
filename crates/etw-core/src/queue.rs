@@ -66,13 +66,37 @@ impl EventSender {
     /// Never blocks: queues the event or reports why it was not.
     #[inline]
     pub fn try_send(&self, ev: OwnedEvent) -> Result<(), SendFailure> {
-        let cost = ev.footprint();
-        let total = self.budget.inflight.fetch_add(cost, Ordering::Relaxed) + cost;
+        self.try_send_with(ev.user_data.len(), || ev)
+    }
+
+    /// Reserves the budget for an event of `payload_len` bytes BEFORE building it, so an event that
+    /// does not fit costs no allocation (`make` is not called): under overload the callback would
+    /// otherwise malloc and free every dropped event. `make` must produce the event whose payload is
+    /// `payload_len` bytes; if it produces another size the reservation is corrected to the real one.
+    #[inline]
+    pub fn try_send_with(
+        &self,
+        payload_len: usize,
+        make: impl FnOnce() -> OwnedEvent,
+    ) -> Result<(), SendFailure> {
+        let reserved = OwnedEvent::footprint_for(payload_len);
+        let total = self.budget.inflight.fetch_add(reserved, Ordering::Relaxed) + reserved;
         if total > self.budget.limit {
-            self.budget.inflight.fetch_sub(cost, Ordering::Relaxed);
+            self.budget.inflight.fetch_sub(reserved, Ordering::Relaxed);
             return Err(SendFailure::OverBudget);
         }
         self.budget.peak.fetch_max(total, Ordering::Relaxed);
+        let ev = make();
+        let cost = ev.footprint();
+        if cost > reserved {
+            self.budget
+                .inflight
+                .fetch_add(cost - reserved, Ordering::Relaxed);
+        } else if cost < reserved {
+            self.budget
+                .inflight
+                .fetch_sub(reserved - cost, Ordering::Relaxed);
+        }
         if self.tx.send(ev).is_err() {
             self.budget.inflight.fetch_sub(cost, Ordering::Relaxed);
             return Err(SendFailure::Disconnected);
@@ -126,9 +150,55 @@ mod tests {
     }
 
     #[test]
-    fn footprint_counts_the_payload() {
-        assert_eq!(ev(100).footprint(), ev(0).footprint() + 100);
+    fn footprint_counts_the_payload_and_its_block_overhead() {
         assert!(ev(0).footprint() >= size_of::<OwnedEvent>());
+        // No payload, no block: only the struct and the slot state.
+        assert_eq!(ev(0).footprint(), size_of::<OwnedEvent>() + 8);
+        // With a payload: the bytes plus a fixed per-block overhead, growing one byte per byte.
+        assert!(ev(100).footprint() > ev(0).footprint() + 100);
+        assert_eq!(ev(101).footprint(), ev(100).footprint() + 1);
+        assert_eq!(ev(100).footprint(), OwnedEvent::footprint_for(100));
+    }
+
+    #[test]
+    fn an_event_that_does_not_fit_is_never_built() {
+        use std::cell::Cell;
+        let cost = ev(10).footprint();
+        let (tx, rx) = event_queue(cost);
+        let built = Cell::new(0u32);
+        let make = |n| {
+            built.set(built.get() + 1);
+            ev(n)
+        };
+        assert!(tx.try_send_with(10, || make(10)).is_ok());
+        assert_eq!(built.get(), 1);
+        for _ in 0..5 {
+            assert_eq!(
+                tx.try_send_with(10, || make(10)),
+                Err(SendFailure::OverBudget)
+            );
+        }
+        assert_eq!(built.get(), 1, "dropped events must cost no allocation");
+        assert_eq!((rx.len(), rx.queued_bytes()), (1, cost));
+    }
+
+    #[test]
+    fn a_wrong_size_hint_is_corrected_to_the_real_cost() {
+        let (tx, rx) = event_queue(1 << 20);
+        // The hint says 0 bytes but the event carries 50 (e.g. the payload pointer was null at
+        // the hint, set at the copy): the accounting must follow the event, not the hint.
+        tx.try_send_with(0, || ev(50)).unwrap();
+        assert_eq!(rx.queued_bytes(), ev(50).footprint());
+        rx.recv_timeout(Duration::from_millis(10)).unwrap();
+        assert_eq!(
+            rx.queued_bytes(),
+            0,
+            "no bytes leak when the hint was wrong"
+        );
+        tx.try_send_with(80, || ev(5)).unwrap();
+        assert_eq!(rx.queued_bytes(), ev(5).footprint());
+        rx.recv_timeout(Duration::from_millis(10)).unwrap();
+        assert_eq!(rx.queued_bytes(), 0);
     }
 
     #[test]
@@ -235,8 +305,9 @@ mod memory_accounting {
     use crate::winutil::working_set_bytes;
     use windows::core::GUID;
 
-    /// How much real memory a queue filled to its budget takes compared with the budget (the
-    /// footprint counts the struct and the payload, not allocator overhead or list blocks).
+    /// How much real memory a queue filled to its budget takes compared with the budget. The
+    /// footprint was fitted to this measurement (M5.1: x1.07-1.18 before, about x1.0 after);
+    /// the bounds below fail if the fit drifts (working-set growth is page-granular and noisy).
     #[test]
     #[ignore = "measurement: run with --release --ignored --nocapture"]
     fn real_memory_versus_budget() {
@@ -262,6 +333,11 @@ mod memory_accounting {
                 real as f64 / rx.queued_bytes() as f64,
                 real as f64 / n as f64,
                 rx.queued_bytes() as f64 / n as f64
+            );
+            let ratio = real as f64 / rx.queued_bytes() as f64;
+            assert!(
+                (0.92..=1.08).contains(&ratio),
+                "payload {payload}: real/accounted = {ratio:.2}"
             );
             drop(rx);
             drop(tx);

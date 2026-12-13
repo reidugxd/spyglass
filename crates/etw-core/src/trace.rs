@@ -78,6 +78,11 @@ impl LiveTrace {
         self.counters.snapshot()
     }
 
+    /// A shared handle to the live counters, for a thread that samples them (e.g. `--mem-log`).
+    pub fn counters(&self) -> Arc<Counters> {
+        Arc::clone(&self.counters)
+    }
+
     /// Ordered shutdown, independent of field/drop order: stop the session, let
     /// `ProcessTrace` return, `CloseTrace`, join the thread, then free the callback context.
     /// Every step runs even if an earlier one fails; the first error is returned at the

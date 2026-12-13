@@ -49,9 +49,25 @@ impl OwnedEvent {
         }
     }
 
-    /// Bytes this event occupies while queued (struct + payload); the unit of the queue budget.
+    /// Bytes an event with `payload_len` bytes of user data occupies while queued; the unit of the
+    /// queue budget. It is the struct, the 8-byte state word of the channel slot that holds it, and
+    /// (when there is a payload) the payload plus about 16 bytes of allocator header and rounding.
+    /// Fitted to the release-build measurement `real_memory_versus_budget`: real cost 150, 198, 260
+    /// and 386 bytes for payloads of 24, 64, 128 and 256 bytes, against 152, 192, 256 and 384 here.
+    pub fn footprint_for(payload_len: usize) -> usize {
+        const SLOT_STATE: usize = 8;
+        const HEAP_BLOCK_OVERHEAD: usize = 16;
+        let payload = if payload_len == 0 {
+            0
+        } else {
+            payload_len + HEAP_BLOCK_OVERHEAD
+        };
+        size_of::<Self>() + SLOT_STATE + payload
+    }
+
+    /// Bytes this event occupies while queued (see [`footprint_for`](Self::footprint_for)).
     pub fn footprint(&self) -> usize {
-        size_of::<Self>() + self.user_data.len()
+        Self::footprint_for(self.user_data.len())
     }
 
     pub fn provider(&self) -> GUID {

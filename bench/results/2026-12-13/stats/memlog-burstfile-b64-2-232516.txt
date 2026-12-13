@@ -1,0 +1,15 @@
+﻿mem-log: 24 lines; working set max 25.3 MB at t=10.0 s, last 13.8 MB; private max 20.3 MB; heap live max 10.5 MB
+queue peak bytes 10158062; drops at the end: file 0 registry 0 process 0
+containers at the line with the highest working set (name len cap est_bytes), biggest first:
+  file.keys              len=8986     cap=14336    ~528 KB
+  file.tombstones.order  len=13633    cap=16384    ~384 KB
+  file.interner          len=2987     cap=3584     ~300 KB
+  file.tombstones        len=4945     cap=7061     ~260 KB
+  file.keys.order        len=9018     cap=16384    ~256 KB
+  file.pending.order     len=1        cap=8192     ~192 KB
+  processes              len=403      cap=448      ~77 KB
+  reg.tombstones         len=333      cap=440      ~16 KB
+busiest second: 2026-12-13T21:27:14.000000Z total=64765 file=53847 registry=10670 process=248 pids=31
+  pid 3208 burstgen.exe file=37420 registry=0 process=0
+  pid 35732 powershell.exe file=6888 registry=6253 process=185
+  pid 4 System file=3110 registry=0 process=0

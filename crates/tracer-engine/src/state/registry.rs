@@ -5,7 +5,7 @@
 //! the `KeyObject` (their `KeyName` field is empty in practice). The table therefore maps each
 //! live key object to its full, already-normalized path (`HKLM\...`, `HKCU\...`).
 
-use super::capped::{Capped, Interner, Tombstones};
+use super::capped::{Capped, ContainerStat, Interner, Tombstones};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -88,6 +88,12 @@ impl KeyTable {
         self.tombstones.expire(now);
     }
 
+    /// Returns capacity that a burst grew and that is no longer needed (once a second).
+    pub fn shrink_if_sparse(&mut self) {
+        self.keys.shrink_if_sparse();
+        self.tombstones.shrink_if_sparse();
+    }
+
     pub fn evictions(&self) -> u64 {
         self.keys.evictions
     }
@@ -102,6 +108,14 @@ impl KeyTable {
             added: self.added,
             closed: self.closed,
         }
+    }
+
+    /// Length, capacity and estimated bytes of every container of the table.
+    pub fn containers(&self, out: &mut Vec<ContainerStat>) {
+        self.keys.stats("reg.keys", "reg.keys.order", out);
+        self.tombstones
+            .stats("reg.tombstones", "reg.tombstones.order", out);
+        self.interner.stats("reg.interner", out);
     }
 }
 

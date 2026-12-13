@@ -1,0 +1,16 @@
+﻿mem-log: 58 lines; working set max 12.6 MB at t=2.0 s, last 10.9 MB; private max 7.9 MB; heap live max 0.8 MB
+process heap (OS view): committed max 3.7 MB (allocated then 0.4 MB, at t=49.1 s); at the last line committed 2.6 MB, allocated 0.4 MB; private max 7.9 MB
+queue peak bytes 2396305; drops at the end: file 0 registry 0 process 0
+containers at the line with the highest working set (name len cap est_bytes), biggest first:
+  processes              len=350      cap=448      ~73 KB
+  processes.current      len=350      cap=448      ~13 KB
+  reg.keys.order         len=0        cap=0        ~0 KB
+  reg.keys               len=0        cap=0        ~0 KB
+  file.pending.order     len=0        cap=0        ~0 KB
+  reg.tombstones         len=0        cap=0        ~0 KB
+  state.queue            len=0        cap=0        ~0 KB
+  reg.interner           len=0        cap=0        ~0 KB
+busiest second: 2026-12-13T22:40:00.000000Z total=25358 file=12020 registry=13018 process=320 pids=31
+  pid 4868 powershell.exe file=6852 registry=6236 process=185
+  pid 11260 svchost.exe file=4 registry=2678 process=0
+  pid 12796 HDSentinel.exe file=244 registry=2436 process=0

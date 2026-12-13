@@ -1,12 +1,13 @@
 //! The decode side: `OwnedEvent` -> TDH decode (cached) -> normalize -> filter -> sink.
 
+use crate::attribution::{Attribution, SecondSummary};
 use crate::filter::{Early, PathFilter, ProcFilter, ProcessScope};
 use crate::model::{Event, Kind};
 use crate::normalize::{file, normalize};
-use crate::state::State;
 use crate::state::file::TableSizes;
 use crate::state::process::GRACE;
 use crate::state::registry::KeySizes;
+use crate::state::{ContainerStat, State};
 use etw_core::provider::{KERNEL_FILE, KERNEL_PROCESS, KERNEL_REGISTRY};
 use etw_core::queue::{EventReceiver, RecvTimeoutError};
 use etw_core::record::OwnedEvent;
@@ -140,7 +141,38 @@ pub struct WorkerStats {
     /// `"provider id vN"` -> count, for events that failed to decode.
     pub failures_by_event: BTreeMap<String, u64>,
     pub schema_cache: CacheStats,
+    /// Every container of the state at the end of the run (length, capacity, estimated bytes).
+    pub containers: Vec<ContainerStat>,
+    /// The second with the most received events and its busiest processes (only when attribution
+    /// was enabled with [`Worker::enable_attribution`]).
+    pub busiest: Option<SecondSummary>,
+    /// Heap compactions done (see [`Worker::set_heap_compaction`]) and the time they took.
+    pub heap_compactions: u64,
+    pub heap_compact_ns: u64,
+    /// The longest single compaction: it holds the heap lock the ETW callback allocates from.
+    pub heap_compact_max_ns: u64,
 }
+
+/// Compaction is skipped while more than this many bytes are queued: a backlog means the callback
+/// thread is busy allocating, and compaction holds the heap lock.
+const COMPACT_QUEUE_LIMIT: usize = 1024 * 1024;
+
+/// What the periodic monitor sees once a second (see [`Worker::set_monitor`]).
+pub struct Tick<'a> {
+    /// Time since the worker was created.
+    pub elapsed: Duration,
+    pub queue_bytes: usize,
+    pub queue_len: usize,
+    pub queue_peak_bytes: usize,
+    /// Events received / decoded by the worker so far.
+    pub received: u64,
+    pub decoded: u64,
+    pub containers: &'a [ContainerStat],
+    /// Seconds (by event timestamp) that finished since the previous tick.
+    pub seconds: &'a [SecondSummary],
+}
+
+type Monitor = Box<dyn FnMut(&Tick<'_>) + Send>;
 
 pub struct Worker {
     cfg: WorkerConfig,
@@ -148,6 +180,10 @@ pub struct Worker {
     cache: SchemaCache,
     pub state: State,
     pub stats: WorkerStats,
+    attr: Option<Attribution>,
+    monitor: Option<Monitor>,
+    created: Instant,
+    heap_compaction: bool,
 }
 
 pub fn provider_short_name(g: &etw_core::GUID) -> &'static str {
@@ -183,6 +219,69 @@ impl Worker {
             cache: SchemaCache::new(),
             state,
             stats: WorkerStats::default(),
+            attr: None,
+            monitor: None,
+            created: Instant::now(),
+            heap_compaction: false,
+        }
+    }
+
+    /// Hands the memory a burst grew in the process heap back to the OS about once a second (see
+    /// [`compact_heap`](Self::compact_heap)). Off by default; the CLI turns it on.
+    pub fn set_heap_compaction(&mut self, on: bool) {
+        self.heap_compaction = on;
+    }
+
+    /// `HeapCompact` on the process heap, if enabled and the queue is nearly empty. M5.1 measured the
+    /// heap holding 8-11 MB committed for 0.2-1.5 MB allocated after bursts and idle, because the
+    /// allocator keeps freed memory committed. Counts runs and time in the stats.
+    pub fn compact_heap(&mut self, queue_bytes: usize) {
+        if !self.heap_compaction || queue_bytes > COMPACT_QUEUE_LIMIT {
+            return;
+        }
+        let started = Instant::now();
+        let _ = etw_core::winutil::compact_process_heap();
+        let took = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        self.stats.heap_compactions += 1;
+        self.stats.heap_compact_ns = self.stats.heap_compact_ns.saturating_add(took);
+        self.stats.heap_compact_max_ns = self.stats.heap_compact_max_ns.max(took);
+    }
+
+    /// Counts received events per second, process and provider (for the "busiest second" of
+    /// `--stats`). Costs one hash update per event, so it is opt-in.
+    pub fn enable_attribution(&mut self) {
+        self.attr.get_or_insert_with(Attribution::default);
+    }
+
+    /// Calls `f` about once a second from the decode thread (also enables attribution).
+    pub fn set_monitor(&mut self, f: impl FnMut(&Tick<'_>) + Send + 'static) {
+        self.enable_attribution();
+        self.monitor = Some(Box::new(f));
+    }
+
+    /// Runs the monitor, if any. `queue_*` come from the receiver, which the worker does not own.
+    pub fn tick(&mut self, queue_bytes: usize, queue_len: usize, queue_peak_bytes: usize) {
+        if self.monitor.is_none() {
+            return;
+        }
+        let containers = self.state.containers();
+        let seconds = self
+            .attr
+            .as_mut()
+            .map(Attribution::take_ready)
+            .unwrap_or_default();
+        let tick = Tick {
+            elapsed: self.created.elapsed(),
+            queue_bytes,
+            queue_len,
+            queue_peak_bytes,
+            received: self.stats.received,
+            decoded: self.stats.decoded,
+            containers: &containers,
+            seconds: &seconds,
+        };
+        if let Some(m) = self.monitor.as_mut() {
+            m(&tick);
         }
     }
 
@@ -204,6 +303,9 @@ impl Worker {
 
     fn handle_inner(&mut self, ev: &OwnedEvent, out: &mut dyn FnMut(Output)) {
         self.stats.received += 1;
+        if let Some(a) = &mut self.attr {
+            a.record(ev, &self.state.processes);
+        }
         // Process filter BEFORE any TDH work. Kernel-Process events are never skipped (they feed
         // the process table and the tracking set); a PID we cannot name is decoded.
         // An OperationEnd that completes a pending Create is kept whatever PID it carries: an
@@ -304,10 +406,11 @@ impl Worker {
         }
     }
 
-    /// Evicts the object named by a Kernel-File `Close` (14) or Kernel-Registry `CloseKey` (13)
-    /// without TDH decoding. Returns `false` for anything else. The object pointer sits at a fixed
-    /// place (checked against the manifest by a test): `FileObject` is the 2nd pointer of Close v1
-    /// and the 3rd of v0, `KeyObject` the 1st of CloseKey.
+    /// Evicts the object named by a Kernel-File `Close` (14) or Kernel-Registry `CloseKey` (13), or
+    /// the key of a Kernel-File `NameDelete` (11), without TDH decoding. Returns `false` for anything
+    /// else. The pointer sits at a fixed place (checked against the manifest by a test): `FileObject`
+    /// is the 2nd pointer of Close v1 and the 3rd of v0, `KeyObject` the 1st of CloseKey, `FileKey`
+    /// the 1st of NameDelete.
     fn fast_close(&mut self, ev: &OwnedEvent) -> bool {
         let ptr = ev.pointer_size();
         if ev.provider() == KERNEL_FILE.guid && ev.id() == file::EVT_CLOSE {
@@ -325,6 +428,14 @@ impl Worker {
             && let Some(key) = peek_pointer(&ev.user_data, ptr)
         {
             self.state.registry.on_close_quiet(key);
+            return true;
+        } else if ev.provider() == KERNEL_FILE.guid
+            && ev.id() == file::EVT_NAME_DELETE
+            && let Some(key) = peek_pointer(&ev.user_data, ptr)
+        {
+            // A NameDelete of an unselected process still ends the life of a key a followed process
+            // may have learned; skipping it leaves the key in the map until the cap evicts it.
+            self.state.files.table.name_deleted(key);
             return true;
         }
         false
@@ -395,6 +506,11 @@ impl Worker {
         self.drain_queue(out);
         self.stats.tables = self.state.sizes();
         self.stats.keys = self.state.key_sizes();
+        self.stats.containers = self.state.containers();
+        if let Some(a) = &mut self.attr {
+            a.finish(&self.state.processes);
+            self.stats.busiest = a.best.clone();
+        }
     }
 }
 
@@ -441,6 +557,8 @@ pub fn run(rx: &EventReceiver, worker: &mut Worker, sink: &mut dyn Sink) {
         }
         if last_purge.elapsed() >= Duration::from_secs(1) {
             worker.purge(Instant::now(), &mut |o| sink.emit(o));
+            worker.tick(rx.queued_bytes(), rx.len(), rx.peak_bytes());
+            worker.compact_heap(rx.queued_bytes());
             last_purge = Instant::now();
         }
     }
