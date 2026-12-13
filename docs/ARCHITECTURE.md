@@ -48,3 +48,11 @@ ETW callback thread                         spyglass-decode thread              
   Delete/Rename/Link`. `State.queue` carries events produced as a side effect (timed-out or replaced creates); `Worker` drains it
   and applies the process filter.
 - `Worker::handle` drops OperationEnd events with no pending Create BEFORE TDH decoding.
+
+
+## M3 additions
+
+- `tracer-engine/state/capped.rs` (shared): `Capped` map, `Interner`, `Tombstones`. `state/registry.rs`: `KeyTable` (`KeyObject -> path`).
+- `normalize/registry.rs`: path mapping (`map_path`), key chaining through `BaseObject`, value type/size, opt-in data decoding.
+  `normalize/status.rs`: NTSTATUS names shared with the file normalizer.
+- `etw-core::elevation::current_user_sid()` (token user SID) so `HKCU` is recognised; `Provider.level` (4 by default).

@@ -6,6 +6,7 @@ use crate::normalize::{file, normalize};
 use crate::state::State;
 use crate::state::file::TableSizes;
 use crate::state::process::GRACE;
+use crate::state::registry::KeySizes;
 use crossbeam_channel::{Receiver, RecvTimeoutError};
 use etw_core::provider::{KERNEL_FILE, KERNEL_PROCESS, KERNEL_REGISTRY};
 use etw_core::record::OwnedEvent;
@@ -116,6 +117,8 @@ pub struct WorkerStats {
     pub op_end_skipped: u64,
     /// Correlation table sizes at the end of the run.
     pub tables: TableSizes,
+    /// Registry key table sizes at the end of the run.
+    pub keys: KeySizes,
     /// `"provider id vN"` -> count, for events that failed to decode.
     pub failures_by_event: BTreeMap<String, u64>,
     pub schema_cache: CacheStats,
@@ -284,6 +287,7 @@ impl Worker {
         self.state.flush_pending(Instant::now());
         self.drain_queue(out);
         self.stats.tables = self.state.sizes();
+        self.stats.keys = self.state.key_sizes();
     }
 }
 

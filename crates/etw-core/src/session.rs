@@ -16,9 +16,6 @@ use windows::Win32::System::Diagnostics::Etw::{
 };
 use windows::core::PCWSTR;
 
-/// `TRACE_LEVEL_INFORMATION`.
-const LEVEL_INFORMATION: u8 = 4;
-
 /// Counters reported by ETW itself (as opposed to our own drop counters).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct EtwStats {
@@ -241,7 +238,7 @@ impl Session {
                     session.handle,
                     &p.guid,
                     EVENT_CONTROL_CODE_ENABLE_PROVIDER.0,
-                    LEVEL_INFORMATION,
+                    p.level,
                     p.keywords,
                     0,
                     0,

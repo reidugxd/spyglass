@@ -47,8 +47,8 @@ struct Cli {
     #[arg(short = 'p', long = "proc", value_name = "NAME|PID")]
     procs: Vec<String>,
 
-    /// Which providers to trace. Registry events are counted but only printed with --raw until
-    /// milestone M3 normalizes them.
+    /// Which providers to trace; a provider is enabled in the ETW session only if its op is listed
+    /// (Kernel-Process is always on: its Start events name the processes of file/registry events).
     #[arg(short, long, value_delimiter = ',', default_values = ["proc", "image", "file", "reg"])]
     ops: Vec<OpKind>,
 
@@ -67,6 +67,12 @@ struct Cli {
     /// Print event counts and loss/decode counters at exit.
     #[arg(long)]
     stats: bool,
+
+    /// Hidden: decode registry value data. The kernel supplies no value data on this Windows build,
+    /// so using it only prints a warning (the decoder is kept for builds that do supply data).
+    /// Data would be opt-in anyway: traces and screen recordings can leak secrets.
+    #[arg(long, hide = true)]
+    reg_data: bool,
 
     /// Measurement aid for the Kernel-File event-id filter: `full` (default), `no-status`
     /// (without OperationEnd: creates are reported with `status: null` after a timeout) or
@@ -157,25 +163,14 @@ fn run_cli() -> Result<ExitCode> {
         previous(info);
     }));
 
+    if cli.reg_data {
+        eprintln!("spyglass: warning: registry value data is not provided by this Windows build");
+    }
     let mut ops = cli.ops.clone();
     ops.dedup();
     let providers = providers_for(&ops, cli.file_filter);
-    if !cli.raw
-        && !ops
-            .iter()
-            .any(|o| matches!(o, OpKind::Proc | OpKind::Image))
-    {
-        eprintln!(
-            "spyglass: note: file and registry events are only printed with --raw until milestones M2/M3"
-        );
-    }
-    // Which providers' events are copied into the channel: only what we can use. Registry has
-    // no normalizer yet, so it is forwarded for --raw only.
-    let forward: Vec<GUID> = providers
-        .iter()
-        .filter(|p| cli.raw || p.guid != KERNEL_REGISTRY.guid)
-        .map(|p| p.guid)
-        .collect();
+    // Every enabled provider is forwarded to the decode thread.
+    let forward: Vec<GUID> = providers.iter().map(|p| p.guid).collect();
 
     let _cleanup = CleanupGuard; // declared before `trace` so it drops after it
     let cfg = SessionConfig::new(SESSION_NAME);
@@ -194,7 +189,13 @@ fn run_cli() -> Result<ExitCode> {
 
     // Seed the process table AFTER the session is live: anything that started in the gap is
     // still in the channel and overrides the snapshot.
-    let mut state = State::new(DosDevices::load());
+    let mut state = State::new(DosDevices::load()).with_reg_data(cli.reg_data);
+    match elevation::current_user_sid() {
+        Ok(sid) => state = state.with_user_sid(sid),
+        Err(e) => {
+            tracing::warn!(error = %e, "could not read the user SID; HKCU paths will show as HKU")
+        }
+    }
     state
         .processes
         .seed(snapshot_processes().context("process snapshot")?);
@@ -311,6 +312,16 @@ fn print_stats(
         w.tables.evictions
     );
     eprintln!(
+        "registry keys: added={} closed={} | tables: keys={} (peak {}) tombstones={} interned={} evictions={}",
+        w.keys.added,
+        w.keys.closed,
+        w.keys.keys,
+        w.keys.peak_keys,
+        w.keys.tombstones,
+        w.keys.interned,
+        w.keys.evictions
+    );
+    eprintln!(
         "schema cache: hits={} misses={} failures={}",
         w.schema_cache.hits, w.schema_cache.misses, w.schema_cache.failures
     );
@@ -371,6 +382,37 @@ mod tests {
         let without = file_of(FileFilter::NoStatus);
         assert!(!without.event_ids.contains(&24) && without.event_ids.contains(&14));
         assert!(file_of(FileFilter::None).event_ids.is_empty());
+    }
+
+    #[test]
+    fn registry_provider_only_when_reg_is_requested() {
+        let names = |ops: &[OpKind]| -> Vec<&'static str> {
+            providers_for(ops, FileFilter::Full)
+                .iter()
+                .map(|p| p.name)
+                .collect()
+        };
+        assert!(!names(&[OpKind::Proc]).contains(&KERNEL_REGISTRY.name));
+        assert!(!names(&[OpKind::File]).contains(&KERNEL_REGISTRY.name));
+        assert!(names(&[OpKind::Reg]).contains(&KERNEL_REGISTRY.name));
+        assert!(!names(&[OpKind::Reg]).contains(&KERNEL_FILE.name));
+        assert!(
+            names(&[OpKind::Reg]).contains(&KERNEL_PROCESS.name),
+            "process names always available"
+        );
+    }
+
+    #[test]
+    fn reg_data_is_opt_in_and_hidden() {
+        use clap::CommandFactory;
+        assert!(!Cli::parse_from(["spyglass"]).reg_data);
+        assert!(Cli::parse_from(["spyglass", "--reg-data"]).reg_data);
+        let cmd = Cli::command();
+        let arg = cmd
+            .get_arguments()
+            .find(|a| a.get_id() == "reg_data")
+            .unwrap();
+        assert!(arg.is_hide_set(), "--reg-data must not appear in --help");
     }
 
     #[test]

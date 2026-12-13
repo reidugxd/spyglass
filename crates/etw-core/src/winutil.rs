@@ -177,7 +177,7 @@ impl DosDevices {
 }
 
 /// ASCII-case-insensitive `strip_prefix` that never slices inside a UTF-8 character.
-fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+pub fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     let head = s.get(..prefix.len())?;
     head.eq_ignore_ascii_case(prefix)
         .then(|| &s[prefix.len()..])

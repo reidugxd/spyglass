@@ -192,3 +192,54 @@ operation's start, so the stream is NOT strictly ordered by `ts`; consumers that
 `ERROR_INSUFFICIENT_BUFFER` again on the second call when the required size changed in between (provider manifests are loaded
 lazily and other threads may do the same). The two-call protocol is therefore a retry loop (8 attempts), and the schema cache
 stores a failure only for a definitive `ERROR_NOT_FOUND`; any other error is retried on the next event of that kind.
+
+
+## M3: Kernel-Registry (observed and measured on this machine, 2026-12-13)
+
+**Setup.** Mask 0x7301 (CreateKey, OpenKey, DeleteKey, SetValueKey, DeleteValueKey, CloseKey), level 4, no id filter. The provider is
+enabled only when `reg` is in `--ops` (likewise `file`); Kernel-Process (PROCESS keyword) is always on because its Start events name the
+processes of every other event.
+
+**What the raw events really contain** (diagnostic test `dump_raw_registry_sequence`):
+- Every event carries its own `Status`; no OperationEnd correlation is needed.
+- `BaseName` and `KeyName` are EMPTY in practice (Close, DeleteKey, SetValue, DeleteValue, even Open). A key is named only by the
+  relative open that created its `KeyObject`; every later event resolves through a `KeyObject -> path` table.
+- `CapturedData` / `PreviousData` are EMPTY (`CapturedDataSize = 0` although `DataSize` is 4, 24, 402...), at level 4 and at level 5
+  (verbose). `PreviousDataType/Size` are 0 too. So on this build value data and the previous value are NOT available from ETW;
+  `--reg-data` decodes whatever the kernel supplies and otherwise reports `data: null, truncated: true`. Only type and size are real.
+- One `RegCreateKeyEx(HKCU, "Software\SpyglassTest\Run1")` on a missing path produces: a failed CreateKey of the whole relative path
+  (`KeyObject = 0`, `OBJECT_NAME_NOT_FOUND`), then one CreateKey per component (`Software` opened_existing, `SpyglassTest` created, `Run1`
+  created). All are reported; the final one carries the success.
+- Registry symbolic links (`CurrentControlSet`) show as opens with `Status 0x104` (REPARSE) or `0x368` (REPARSE_GLOBAL) and
+  `KeyObject = 0`, followed by the real open. They are reported with those names (0x104 is STATUS_REPARSE; 0x368 is read as
+  STATUS_REPARSE_GLOBAL from ntstatus.h, not independently verified).
+- A process' `HKCU` root appears as an absolute open of `\REGISTRY\USER\<SID>` the first time that process uses it; later relative
+  opens chain from that `KeyObject`. Absolute opens use `BaseObject = \REGISTRY` (a global object) and a name that may be spelled
+  `\Registry\Machine\...` or `\REGISTRY\MACHINE\...`; matching is case-insensitive.
+
+**Paths.** `\REGISTRY\MACHINE\X -> HKLM\X`; the current user's SID (from the process token) -> `HKCU`; `<SID>_Classes ->
+HKCU\Software\Classes`; other SIDs -> `HKU\<SID>`; app hives (`\REGISTRY\A\...`) unchanged.
+
+**Limit (honest).** A key opened BEFORE the trace started is never named by any later event, so opens relative to it are reported
+`unresolved` with `detail.relative_name` and `detail.base_object` (never guessed), and so are later SetValue/DeleteKey on keys opened
+that way. Fresh short-lived processes (reg.exe) are mostly resolvable (14 of 518 events unresolved in the CLI test); long-lived
+processes with cached `HKCU`/`HKLM` handles are the worst case. A registry rundown (post-MVP backlog) would fix it.
+
+**WOW64 (observed).** `C:\Windows\SysWOW64\reg.exe add HKLM\Software\SpyglassTest` is reported as
+`HKLM\SOFTWARE\WOW6432Node\SpyglassTest`: the kernel already carries the redirected path, nothing to translate. The key name casing
+comes from the kernel (`SOFTWARE`), not from the caller; compare case-insensitively.
+
+**Cost (debug build, 10 s runs, 2 runs each, nothing printed, `-p __none__`, workload = a PowerShell loop reading the registry as fast
+as it can, which is an extreme case):**
+
+| `--ops` | registry events / 10 s | spyglass CPU | peak working set | channel drops (of forwarded) | ETW lost |
+|---|---|---|---|---|---|
+| `proc` (registry provider OFF) | 0 | 0.08 - 0.09 s | 17.7 MB | 0 | 0 |
+| `proc,reg` | 595 186 - 605 224 | 6.22 - 6.92 s | 39.0 - 40.7 MB | 60 207 and 81 813 | 0 |
+| `reg` | 553 731 - 592 437 | 5.75 - 6.13 s | 37.4 - 38.7 MB | 35 488 and 100 665 | 0 |
+
+So enabling the registry provider costs about 60 000 events/s under this workload; the decode thread (about 12 us per event in the debug
+build) cannot keep up and the bounded channel drops 6-17 % of the forwarded events (counted in `--stats`, never silent), while ETW itself
+lost nothing. Everything is decoded even when `-p` matches nothing, because the process filter currently runs after normalization.
+**Pushing the process filter before decoding (CLAUDE.md 5.8, milestone M4) is the fix**: registry and file events of other processes need
+no table state. Release-build numbers belong to M5; none of this is a claim about the release build.

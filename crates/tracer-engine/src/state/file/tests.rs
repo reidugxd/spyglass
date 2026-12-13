@@ -167,10 +167,10 @@ fn tombstone_replaced_by_a_newer_close_survives_the_old_expiry() {
 #[test]
 fn tombstone_count_is_capped() {
     let mut t = FileTable::new(100);
-    for i in 0..(TOMBSTONE_CAP as u64 + 500) {
+    for i in 0..(10_000_u64 + 500) {
         t.on_close(i, 1, t0());
     }
-    assert_eq!(t.sizes().tombstones, TOMBSTONE_CAP);
+    assert_eq!(t.sizes().tombstones, 10_000);
 }
 
 #[test]
@@ -300,7 +300,7 @@ fn bookkeeping_invariant_holds_over_a_mixed_sequence() {
 fn expiring_many_tombstones_is_linear() {
     let mut t = FileTable::new(100);
     let now = t0();
-    for i in 0..TOMBSTONE_CAP as u64 {
+    for i in 0..10_000_u64 {
         t.on_close(i, 1, now);
     }
     let started = Instant::now();

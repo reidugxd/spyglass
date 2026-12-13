@@ -45,6 +45,11 @@ pub enum Op {
     Delete,
     Rename,
     Link,
+    CreateKey,
+    OpenKey,
+    DeleteKey,
+    SetValue,
+    DeleteValue,
 }
 
 impl Op {
@@ -61,6 +66,11 @@ impl Op {
             Op::Delete => "Delete",
             Op::Rename => "Rename",
             Op::Link => "Link",
+            Op::CreateKey => "CreateKey",
+            Op::OpenKey => "OpenKey",
+            Op::DeleteKey => "DeleteKey",
+            Op::SetValue => "SetValue",
+            Op::DeleteValue => "DeleteValue",
         }
     }
 }
@@ -162,6 +172,11 @@ mod tests {
             Op::Delete,
             Op::Rename,
             Op::Link,
+            Op::CreateKey,
+            Op::OpenKey,
+            Op::DeleteKey,
+            Op::SetValue,
+            Op::DeleteValue,
         ] {
             assert_eq!(serde_json::to_value(o).unwrap(), json!(o.as_str()));
         }

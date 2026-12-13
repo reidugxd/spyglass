@@ -15,6 +15,7 @@
 //!   reported `unresolved` with the raw `file_object`, never guessed.
 //! * `Close`, `NameCreate`, `NameDelete` only update state.
 
+use super::status::{is_error, status_name};
 use crate::model::{Event, Kind, Op};
 use crate::state::State;
 use crate::state::file::PendingCreate;
@@ -41,25 +42,6 @@ const FILE_DELETE_ON_CLOSE: u64 = 0x1000;
 /// `IRP.Flags` bits of the `IOFlags` property (wdm.h `IRP_*`).
 pub const IRP_NOCACHE: u64 = 0x1;
 pub const IRP_PAGING_IO: u64 = 0x2;
-
-/// NTSTATUS values worth a readable name (the common outcomes of an open).
-pub fn status_name(status: u32) -> Option<&'static str> {
-    Some(match status {
-        0x0000_0000 => "SUCCESS",
-        0xC000_000D => "INVALID_PARAMETER",
-        0xC000_000F => "NO_SUCH_FILE",
-        0xC000_0022 => "ACCESS_DENIED",
-        0xC000_0034 => "OBJECT_NAME_NOT_FOUND",
-        0xC000_0035 => "OBJECT_NAME_COLLISION",
-        0xC000_003A => "OBJECT_PATH_NOT_FOUND",
-        0xC000_0043 => "SHARING_VIOLATION",
-        0xC000_0056 => "DELETE_PENDING",
-        0xC000_0061 => "PRIVILEGE_NOT_HELD",
-        0xC000_00BA => "FILE_IS_A_DIRECTORY",
-        0xC000_0103 => "NOT_A_DIRECTORY",
-        _ => return None,
-    })
-}
 
 /// `IoStatus.Information` value of a create that made a new file.
 const FILE_CREATED: u64 = 2;
@@ -88,11 +70,6 @@ fn disposition_name(options: u64) -> Option<&'static str> {
         5 => "overwrite_if",
         _ => return None,
     })
-}
-
-/// NT_ERROR(): severity bits 11.
-fn is_error(status: u32) -> bool {
-    status >> 30 == 3
 }
 
 fn put(map: &mut Map<String, Value>, key: &str, v: Option<Value>) {

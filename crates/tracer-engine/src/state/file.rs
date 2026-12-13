@@ -11,114 +11,16 @@
 //! * `PendingCreates`: `Create` events held by `Irp` until their `OperationEnd` brings the
 //!   NTSTATUS.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use super::capped::{Capped, Interner, Tombstones};
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Default entry cap of each of the two maps.
 pub const DEFAULT_CAP: usize = 50_000;
-const TOMBSTONE_TTL: Duration = Duration::from_secs(10);
-const TOMBSTONE_CAP: usize = 10_000;
 /// A pending create without its OperationEnd is emitted with `status: null` after this long.
 pub const PENDING_TIMEOUT: Duration = Duration::from_secs(5);
 const PENDING_CAP: usize = 10_000;
-
-// ---------------------------------------------------------------- interner
-
-/// Shares one allocation between equal paths. Strings nobody else references are swept.
-#[derive(Debug, Default)]
-struct Interner {
-    set: HashSet<Arc<str>>,
-    since_sweep: usize,
-    sweep_every: usize,
-}
-
-impl Interner {
-    fn new(sweep_every: usize) -> Self {
-        Self {
-            sweep_every: sweep_every.max(64),
-            ..Self::default()
-        }
-    }
-
-    fn intern(&mut self, s: &str) -> Arc<str> {
-        if let Some(a) = self.set.get(s) {
-            return Arc::clone(a);
-        }
-        let a: Arc<str> = Arc::from(s);
-        self.set.insert(Arc::clone(&a));
-        self.since_sweep += 1;
-        if self.since_sweep >= self.sweep_every {
-            self.set.retain(|a| Arc::strong_count(a) > 1);
-            self.since_sweep = 0;
-        }
-        a
-    }
-
-    fn len(&self) -> usize {
-        self.set.len()
-    }
-}
-
-// ---------------------------------------------------------------- capped map
-
-/// Map that evicts its oldest-inserted entry once `cap` is exceeded.
-#[derive(Debug)]
-struct Capped<V> {
-    map: HashMap<u64, (V, u64)>,
-    order: VecDeque<(u64, u64)>,
-    seq: u64,
-    cap: usize,
-    evictions: u64,
-}
-
-impl<V> Capped<V> {
-    fn new(cap: usize) -> Self {
-        Self {
-            map: HashMap::new(),
-            order: VecDeque::new(),
-            seq: 0,
-            cap: cap.max(1),
-            evictions: 0,
-        }
-    }
-
-    fn insert(&mut self, key: u64, v: V) {
-        self.seq += 1;
-        self.map.insert(key, (v, self.seq));
-        self.order.push_back((key, self.seq));
-        while self.map.len() > self.cap {
-            self.evict_one();
-        }
-        if self.order.len() > 4 * self.cap + 16 {
-            let map = &self.map;
-            self.order
-                .retain(|(k, s)| map.get(k).is_some_and(|(_, cur)| cur == s));
-        }
-    }
-
-    fn evict_one(&mut self) {
-        while let Some((k, s)) = self.order.pop_front() {
-            if self.map.get(&k).is_some_and(|(_, cur)| *cur == s) {
-                self.map.remove(&k);
-                self.evictions += 1;
-                return;
-            }
-        }
-    }
-
-    fn get(&self, key: u64) -> Option<&V> {
-        self.map.get(&key).map(|(v, _)| v)
-    }
-
-    fn remove(&mut self, key: u64) -> Option<V> {
-        self.map.remove(&key).map(|(v, _)| v)
-    }
-
-    fn len(&self) -> usize {
-        self.map.len()
-    }
-}
 
 // ---------------------------------------------------------------- file table
 
@@ -150,9 +52,7 @@ pub struct OpenFile {
 pub struct FileTable {
     objects: Capped<OpenFile>,
     keys: Capped<Arc<str>>,
-    /// `FileObject -> (close timestamp, when it was recorded)`.
-    tombstones: HashMap<u64, (i64, Instant)>,
-    tomb_order: VecDeque<(u64, Instant)>,
+    tombstones: Tombstones,
     interner: Interner,
     peak_objects: usize,
     added: u64,
@@ -165,8 +65,7 @@ impl FileTable {
         Self {
             objects: Capped::new(cap),
             keys: Capped::new(cap),
-            tombstones: HashMap::new(),
-            tomb_order: VecDeque::new(),
+            tombstones: Tombstones::default(),
             interner: Interner::new(cap),
             peak_objects: 0,
             added: 0,
@@ -178,14 +77,10 @@ impl FileTable {
     /// Records `object -> path`. Returns `false` (and records nothing) if a `Close` with a
     /// newer timestamp for this object was already seen: the Create arrived out of order.
     pub fn on_create(&mut self, object: u64, path: &str, ts: i64) -> bool {
-        if self
-            .tombstones
-            .get(&object)
-            .is_some_and(|&(close_ts, _)| ts < close_ts)
-        {
+        if self.tombstones.is_stale(object, ts) {
             return false;
         }
-        self.tombstones.remove(&object);
+        self.tombstones.clear(object);
         let path = self.interner.intern(path);
         if self.objects.get(object).is_none() {
             self.added += 1;
@@ -260,15 +155,7 @@ impl FileTable {
             self.closed += 1;
         }
         if closed.is_none() {
-            self.tombstones.insert(object, (ts, now));
-            self.tomb_order.push_back((object, now));
-            while self.tombstones.len() > TOMBSTONE_CAP {
-                if let Some((k, _)) = self.tomb_order.pop_front() {
-                    self.tombstones.remove(&k);
-                } else {
-                    break;
-                }
-            }
+            self.tombstones.insert(object, ts, now);
         }
         closed
     }
@@ -281,16 +168,7 @@ impl FileTable {
     }
 
     pub fn expire_tombstones(&mut self, now: Instant) {
-        while let Some(&(k, at)) = self.tomb_order.front() {
-            if now.saturating_duration_since(at) <= TOMBSTONE_TTL {
-                break;
-            }
-            self.tomb_order.pop_front();
-            // Remove only if the map still holds THIS tombstone (a newer Close replaced it otherwise).
-            if self.tombstones.get(&k).is_some_and(|&(_, rec)| rec == at) {
-                self.tombstones.remove(&k);
-            }
-        }
+        self.tombstones.expire(now);
     }
 
     /// Evictions of the object map alone (for the bookkeeping invariant).

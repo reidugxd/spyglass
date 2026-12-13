@@ -2,6 +2,11 @@
 
 use windows::core::GUID;
 
+/// `TRACE_LEVEL_INFORMATION`.
+pub const LEVEL_INFORMATION: u8 = 4;
+/// `TRACE_LEVEL_VERBOSE`.
+pub const LEVEL_VERBOSE: u8 = 5;
+
 /// A provider to enable in a session.
 #[derive(Debug, Clone, Copy)]
 pub struct Provider {
@@ -12,6 +17,8 @@ pub struct Provider {
     /// If non-empty, only these event IDs are delivered (`EVENT_FILTER_TYPE_EVENT_ID`,
     /// filter-in, at most 64). Applied by ETW at the source, before any copy is made.
     pub event_ids: &'static [u16],
+    /// `Level` passed to `EnableTraceEx2` (4 = `TRACE_LEVEL_INFORMATION`, 5 = verbose).
+    pub level: u8,
 }
 
 pub mod process_kw {
@@ -46,6 +53,7 @@ pub const KERNEL_PROCESS: Provider = Provider {
     guid: GUID::from_u128(0x22FB2CD6_0E7B_422B_A0C7_2FAD1FD0E716),
     keywords: process_kw::PROCESS | process_kw::IMAGE,
     event_ids: &[],
+    level: LEVEL_INFORMATION,
 };
 
 pub const KERNEL_FILE: Provider = Provider {
@@ -63,6 +71,7 @@ pub const KERNEL_FILE: Provider = Provider {
         | file_kw::RENAME_SETLINK_PATH
         | file_kw::CREATE_NEW_FILE,
     event_ids: FILE_EVENT_IDS,
+    level: LEVEL_INFORMATION,
 };
 
 /// Kernel-File events we use: NameCreate, NameDelete, Create, Close, Read, Write, OperationEnd,
@@ -83,6 +92,7 @@ pub const KERNEL_REGISTRY: Provider = Provider {
         | registry_kw::DELETE_VALUE_KEY
         | registry_kw::CLOSE_KEY,
     event_ids: &[],
+    level: LEVEL_INFORMATION,
 };
 
 #[cfg(test)]

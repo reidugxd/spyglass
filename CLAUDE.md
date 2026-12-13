@@ -1,0 +1,477 @@
+# CLAUDE.md — Spyglass: a driverless ETW system tracer for Windows, in Rust
+
+> "Spyglass" is only a working name; renaming it later is cheap. This file is the
+> project brief for Claude Code, so read all of it before writing any code.
+
+## 0. Current state (this repo copy is the only copy; read this first)
+
+M0-M3 are done and committed; M4 is next. Where this file still describes the plan, section 7 marks
+what was finished and where reality differed. Evidence, numbers and raw observations are in
+`docs/ETW-NOTES.md` (the source of truth for anything about ETW behaviour on this machine).
+
+Reality that differs from, or adds to, the original plan:
+
+- **Toolchain/deps:** `rust-toolchain.toml` pins `1.98.1` (not "stable"); `windows` is `0.101.0`
+  (`BOOL` lives in `windows::core`, `GetTokenInformation` etc. return `Result`).
+- **Providers are enabled per `--ops`:** Kernel-File only with `file`, Kernel-Registry only with `reg`.
+  **Kernel-Process (PROCESS keyword) is always on**: its Start events name the process of every other event.
+- **Kernel-File is enabled WITH `FILEIO` (0x20), always paired with an `EVENT_FILTER_TYPE_EVENT_ID`
+  filter** admitting only ids 10, 11, 12, 14, 15, 16, 24, 26, 27, 28, 30. `Close` (14) and `OperationEnd`
+  (24) exist only under FILEIO; Close evicts FileObjects, OperationEnd carries the NTSTATUS of a Create.
+  A test enforces that FILEIO is never enabled without the id filter.
+- **Create/Open carry a status.** `Create` (12) is held by `Irp` until `OperationEnd` (24) and ONE event is
+  emitted (`Open`, or `Create` for a new file) with `detail.status` + `status_name`. Observed order for a new
+  file: `Create, End, CreateNewFile(30), End`, so "new file" comes from `IoStatus.Information == FILE_CREATED`
+  on the first End. OperationEnd events with no pending Create are dropped BEFORE TDH decoding. A pending
+  create times out after 5 s and is emitted with `status: null`.
+- **`delete_on_close` is an approximation.** `del`/`DeleteFile` open with FILE_DELETE_ON_CLOSE and produce no
+  DeletePath event; a `Delete` (`detail.via = "delete_on_close"`) is reported when that FileObject is closed.
+- **Registry: `KeyName` and `BaseName` are empty in practice.** A key is named only by the relative open that
+  created its `KeyObject`; every later event is resolved through the `KeyObject -> path` table. A key opened
+  before the trace is never named: such events are `unresolved` (null path, `relative_name`, `base_object`),
+  never guessed.
+- **Registry `CapturedData`/`PreviousData` are empty on this Windows build** (also at verbose level), so value
+  data is not available. `--reg-data` is hidden and prints a warning; type and size are real.
+- **One `RegCreateKeyEx` produces several events:** a failed lookup of the whole path (`KeyObject = 0`,
+  `OBJECT_NAME_NOT_FOUND`) and then one CreateKey per component. Registry symlinks show `REPARSE` statuses.
+- **Output is not ordered by `ts`.** Creates are emitted when their End arrives (or after the timeout) with the
+  timestamp of the operation's start. Consumers that need an order must sort.
+- **Real-time ETW reorders events across per-CPU buffers.** State tables use tombstones (a Close seen before its
+  older Create must not be undone) and never trust an End older than the Create it would complete.
+- **TDH needs a retry loop** on `ERROR_INSUFFICIENT_BUFFER` (the size can change between the two calls); the
+  schema cache stores a failure only for a definitive `ERROR_NOT_FOUND`.
+- **Known open problem (M4):** the process filter (`-p`) runs after decoding, so under a heavy registry load
+  (about 55-60k events/s) the decode thread falls behind and the bounded channel drops events (counted in
+  `--stats`, never silent). See `docs/ETW-NOTES.md`.
+
+## 1. What we are building
+
+Spyglass is a native Windows tool that shows, live, everything a program does:
+files it creates, reads, writes and deletes, registry keys it opens or sets,
+processes it starts and DLLs it loads. It runs **without a kernel driver**, using
+only ETW (Event Tracing for Windows).
+
+It replaces the Sysinternals **Process Monitor** for observation work, and also
+ProcMonX, which was archived in 2020. Procmon needs a minifilter driver and is
+GUI-only. Spyglass is meant to be:
+
+- **Driverless.** It uses ETW real-time sessions only, so there is nothing to sign
+  and nothing to break HVCI.
+- **Filtered at capture time.** Unwanted events are dropped before they are
+  decoded and stored.
+- **Headless first.** It streams JSONL to stdout, so you can pipe it to `jq`, use
+  it in CI, or leave it running for long hunts.
+- **Small and fast.** The targets are cold start under 100 ms, idle RAM under
+  15 MB, zero dropped events during a full `cargo build`. These are goals we
+  measure and publish, not claims.
+- **Good-looking when live.** A later milestone adds a ratatui view that is
+  meant for screen recordings and demo reels.
+
+It is **observation only**. ETW cannot block operations, and we will not pretend
+it can.
+
+### Killer use case
+```
+spyglass --proc Discord.exe --ops file,reg --json | jq .
+spyglass --proc setup.exe --duration 60 --output install-trace.jsonl
+```
+
+## 2. Who you are working with
+
+- **User:** Reidu, a 3rd-year mechatronics student at UPB in Bucharest. He has
+  programming, embedded and cybersecurity background and is new to ETW internals.
+  He may write in Romanian or English, so reply in the language he uses. Code,
+  comments, commit messages and docs are in English.
+- **Machine:** Windows desktop with a Ryzen 9 3900XT (12C/24T, two CCDs). Check
+  the Windows version with `winver` / `[System.Environment]::OSVersion` before
+  relying on Win11-only APIs.
+- He wants to understand the concepts, not only receive code. When you introduce
+  an ETW concept (session, provider, keyword, TDH, rundown), explain it in 2–4
+  sentences the first time.
+
+## 3. Ground rules
+
+1. **Do one milestone at a time** (section 7). At the end of each one, stop,
+   summarize what works, show how to run it, and wait for the go-ahead.
+2. Use **plan mode** before any milestone that touches more than about 3 files.
+3. **Use no ETW crate.** Do not depend on `ferrisetw`: its 1.2.0 release pins
+   `windows ^0.57` and it is barely maintained. Do not depend on `ferrisetw2`
+   either: it is AI-maintained and its provenance is unverified. Write our own
+   thin layer on `windows` (windows-rs). You may *read* their source, and
+   Microsoft's `krabsetw` (C++) and ProcMonX (C#), as references.
+4. **Pin a single `windows` crate version** in `[workspace.dependencies]`. Get the
+   current latest with `cargo search windows` / `cargo add` instead of guessing.
+   Do the same for every other dependency.
+5. **Keep `unsafe` contained.** All FFI lives in `etw-core` (and small, clearly
+   marked modules elsewhere if they are unavoidable). Every `unsafe` block gets a
+   `// SAFETY:` comment. Use `#![deny(unsafe_op_in_unsafe_fn)]` and
+   `#![warn(clippy::undocumented_unsafe_blocks)]`.
+6. **Wrap every OS resource in an RAII type.** Session handles, consumer trace
+   handles and process handles all get a type whose `Drop` cleans up.
+7. **CI must stay green:** `cargo fmt --check`, `cargo clippy --workspace
+   --all-targets -- -D warnings`, `cargo test --workspace`.
+8. **Never claim a number you didn't measure.** Performance claims go in
+   `docs/BENCHMARKS.md` with the command, the machine and the date.
+9. **Do not invent API details.** If you are unsure of a struct field, flag, event
+   ID or keyword value, check Microsoft Learn or the provider manifest on the
+   machine (section 5.4). Several values in this file come from memory and are
+   marked "verify".
+
+## 4. Workspace layout
+
+```
+spyglass/
+├── Cargo.toml                 # [workspace], shared deps, release profile (panic stays "unwind")
+├── rust-toolchain.toml        # 1.98.1, x86_64-pc-windows-msvc
+├── CLAUDE.md  README.md
+├── docs/ARCHITECTURE.md  docs/ETW-NOTES.md   # docs/BENCHMARKS.md arrives with M5
+├── crates/
+│   ├── etw-core/              # REUSABLE, knows nothing about "spyglass"; ALL FFI lives here
+│   │   └── src/ lib.rs error.rs elevation.rs (is_elevated, current_user_sid)
+│   │            session.rs (Session, stop_session_by_name, event-id filter)
+│   │            consumer.rs (OpenTrace/ProcessTrace thread, callback, Counters, EventStream)
+│   │            trace.rs (LiveTrace: ordered shutdown) console.rs (Ctrl+C handler)
+│   │            record.rs (OwnedEvent) tdh.rs (schema cache + decoder) time.rs (FILETIME -> RFC 3339)
+│   │            provider.rs (GUIDs, keywords, id filters) winutil.rs (snapshot, NT->DOS paths)
+│   ├── tracer-engine/         # normalization, correlation, filtering (no FFI)
+│   │   ├── src/ model.rs filter.rs pipeline.rs (Worker, run)
+│   │   │        state/{capped,process,file,registry}.rs   # bounded tables, tombstones
+│   │   │        normalize/{process,file,registry,status}.rs
+│   │   └── tests/ pipeline_e2e file_e2e registry_e2e (real TDH, no admin)
+│   │              live_admin live_files live_registry (#[ignore], admin)
+│   ├── tracer-cli/            # binary `spyglass` (main.rs, output.rs)
+│   └── tracer-tui/            # (Milestone 6) not created yet
+└── .github/workflows/ci.yml   # windows-latest: fmt, clippy, test
+```
+
+`etw-core` must stay generic, because the same engine will later power a DPC/ISR
+latency analyzer and an install-change recorder. It must not import anything
+from `tracer-*`.
+
+## 5. Technical design
+
+### 5.1 Sessions
+
+- **One real-time session for the MVP,** named `Spyglass-Trace`, carrying the
+  **manifest-based kernel providers** (5.2). These work in a normal private
+  real-time session with admin rights, so we do **not** use the
+  `NT Kernel Logger` singleton, which Procmon and other tools fight over.
+- A second session using `EVENT_TRACE_SYSTEM_LOGGER_MODE` with classic kernel
+  flags is **post-MVP**, and only if needed (stack walks, DiskIO). Do not build
+  it early.
+- `EVENT_TRACE_PROPERTIES` must be allocated with extra space for the logger name
+  after the struct. Set `Wnode.BufferSize` to the total size and
+  `LoggerNameOffset` to the struct size.
+  `LogFileMode = EVENT_TRACE_REAL_TIME_MODE`. `Wnode.ClientContext = 1` (QPC).
+  `Wnode.Flags = WNODE_FLAG_TRACED_GUID`.
+- `FlushTimer = 1` (second), so live output appears quickly. ETW normally lags
+  1–3 s, which hurts a live demo.
+- Buffers: start with `BufferSize = 64` (KB), `MinimumBuffers = 2 * logical CPUs`,
+  `MaximumBuffers = 4 * MinimumBuffers`, then tune against measured lost-event
+  counts.
+- **If a stale session exists** (`StartTraceW` returns `ERROR_ALREADY_EXISTS`):
+  stop it by name with `ControlTraceW(..., EVENT_TRACE_CONTROL_STOP)`, then retry
+  once.
+- **The session must always be stopped on exit:**
+  - Normal exit: `Drop` on the session guard.
+  - Ctrl+C / console close: `SetConsoleCtrlHandler` signals shutdown, and then
+    the guards drop.
+  - Panic: keep `panic = "unwind"` (do **not** use `abort` in the release
+    profile, because it skips `Drop`) and also install a panic hook that stops
+    the session by name.
+  - Verify with `logman query -ets`: `Spyglass-Trace` must not be listed after
+    any kind of exit.
+- Windows has a limit of 64 concurrent sessions. Report `ERROR_NO_SYSTEM_RESOURCES`
+  clearly.
+
+### 5.2 Providers (as implemented; GUIDs and keywords verified on this machine, see docs/ETW-NOTES.md)
+
+| Provider | GUID | Enabled when | Keywords | Events used |
+|---|---|---|---|---|
+| Microsoft-Windows-Kernel-Process | `22FB2CD6-0E7B-422B-A0C7-2FAD1FD0E716` | ALWAYS (PROCESS); IMAGE only with `image` | PROCESS `0x10`, IMAGE `0x40` | 1 ProcessStart, 2 ProcessStop, 5 ImageLoad, 6 ImageUnload, 15 ProcessRundown |
+| Microsoft-Windows-Kernel-File | `EDD08927-9CC4-4E65-B970-C2560FB5C289` | `file` in `--ops` | `0x1ff0` = FILENAME, FILEIO, OP_END, CREATE, READ, WRITE, DELETE_PATH, RENAME_SETLINK_PATH, CREATE_NEW_FILE, **plus an event-id filter** `{10,11,12,14,15,16,24,26,27,28,30}` | 10/11 NameCreate/NameDelete, 12 Create, 14 Close, 15 Read, 16 Write, 24 OperationEnd, 26 DeletePath, 27 RenamePath, 28 SetLinkPath, 30 CreateNewFile |
+| Microsoft-Windows-Kernel-Registry | `70EB4F03-C1DE-4F73-A051-33D13D5413BD` | `reg` in `--ops` | `0x7301` = CreateKey `0x1000`, OpenKey `0x2000`, DeleteKey `0x4000`, SetValueKey `0x100`, DeleteValueKey `0x200`, CloseKey `0x1` (no Query/Enumerate bits) | 1 CreateKey, 2 OpenKey, 3 DeleteKey, 5 SetValueKey, 6 DeleteValueKey, 13 CloseKey |
+| Microsoft-Windows-Kernel-Network | `7DD42A49-5329-4832-8DFD-43D979153A88` | post-MVP | IPV4 `0x10`, IPV6 `0x20` | TCP/UDP |
+
+`FILEIO` (0x20) is the only keyword that carries Kernel-File `Close` and `OperationEnd`. Without a filter it
+floods the session, so it is NEVER enabled without the event-id filter (`Provider.event_ids`, a unit test
+enforces it). ETW applies the filter at the source, before any copy.
+
+Enable each provider with `EnableTraceEx2(..., EVENT_CONTROL_CODE_ENABLE_PROVIDER, level, MatchAnyKeyword,
+0, 0, &ENABLE_TRACE_PARAMETERS)`; `ENABLE_TRACE_PARAMETERS` carries the `EVENT_FILTER_TYPE_EVENT_ID` descriptor
+(filter-in, at most 64 ids). Level is 4 (information); `Provider.level` exists for experiments.
+
+### 5.3 Consumer and threading
+
+```
+[ETW buffers] -> ProcessTrace thread (callback)
+                    | copy -> OwnedEvent (header + Vec<u8> user data)
+                    v
+           bounded crossbeam channel (or lock-free ring)   <- count drops here
+                    v
+           decode/normalize thread(s): TDH (cached) -> model::Event
+                    v
+           correlate (state maps) -> filter -> sink (JSONL / pretty / TUI)
+```
+
+- `OpenTraceW` with `PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD`.
+  Do **not** set `PROCESS_TRACE_MODE_RAW_TIMESTAMP`, so `TimeStamp` comes back as
+  a FILETIME and is simple to convert.
+- `ProcessTrace` blocks, so run it on its own `std::thread`. Stop it by stopping
+  the session; `CloseTrace` then lets `ProcessTrace` return.
+- **The callback must be minimal:** copy the event, push it, return. No TDH, no
+  allocation-heavy work, no locks shared with slow code. If the channel is full,
+  increment an `AtomicU64` drop counter and discard the event; never block the
+  callback.
+- Callback context: pass a pointer to a leaked or `Arc`-owned state through
+  `EVENT_TRACE_LOGFILEW.Context`. Read it back from `EVENT_RECORD.UserContext`.
+  Document the lifetime clearly (`// SAFETY:`).
+- **Lost-event stats:**
+  - ETW-side: `ControlTraceW(EVENT_TRACE_CONTROL_QUERY)` → `EventsLost`,
+    `RealTimeBuffersLost`.
+  - Our side: the channel drop counter.
+  - Show both in `--stats`.
+
+### 5.4 Verifying providers on the machine
+
+```
+logman query providers "Microsoft-Windows-Kernel-File"
+wevtutil gp Microsoft-Windows-Kernel-File /ge /gm:true
+```
+
+Record what you confirm in `docs/ETW-NOTES.md`. If a value differs from the
+table above, update the table in this file too.
+
+### 5.5 TDH decoding
+
+- `TdhGetEventInformation` → `TRACE_EVENT_INFO`, then walk
+  `EventPropertyInfoArray`.
+- **Cache the schema** by `(provider GUID, event id, version, opcode)`. Calling
+  TDH for every event is too slow.
+- Decode the property types we actually see: `UInt8/16/32/64`, `Pointer` (its
+  size depends on `EVENT_HEADER_FLAG_32_BIT_HEADER` / `64_BIT_HEADER`),
+  `UnicodeString` (null-terminated UTF-16), `AnsiString`, `GUID`, `FILETIME`,
+  `SID`, `Boolean`, `HexInt32/64`.
+- Start with a hand-written, offset-walking decoder over the cached property
+  list. Use `TdhFormatProperty` only as a fallback or for debugging.
+- Get provider, task and opcode names from `TRACE_EVENT_INFO` offsets. Use them
+  in `--raw` debug output, which helps when verifying IDs.
+
+- **Retry the two-call protocol.** `TdhGetEventInformation`/`TdhEnumerateManifestProviderEvents` can answer
+  `ERROR_INSUFFICIENT_BUFFER` again on the second call (the size changed in between). Loop (8 attempts).
+- **Negative schema caching only for `ERROR_NOT_FOUND`;** any other error is retried on the next event.
+- Property names come from the manifest and are matched by NAME, never by position (v0 and v1 of an event differ).
+- The decoder stops at the first unknown type or truncation instead of guessing offsets; `Decoded.consumed`
+  lets tests assert that every payload byte was accounted for.
+
+### 5.6 Correlation (the hard part)
+
+**Processes** (done, M1)
+- Seed from a Toolhelp snapshot taken AFTER the session is live; update from Kernel-Process Start/Stop/Rundown.
+- Keyed by `(pid, creation time)`; exited processes stay resolvable for 10 s.
+- For ProcessStart the HEADER pid is the creator: always use the payload `ProcessID`.
+
+**Files** (done, M2)
+- `FileObject -> path` from Create (12) (`FileName` is a full NT path), plus `FileKey -> path` from NameCreate and
+  from resolved I/O. Close (14) evicts. Both maps are capped (50 000, oldest first), paths are interned (`Arc<str>`).
+- Failed creates (NT_ERROR status) drop their entry at once (no Close will come).
+- Out-of-order delivery: a Close for an unknown object leaves a 10 s tombstone with its timestamp, so a later-arriving
+  OLDER Create cannot resurrect it; an OperationEnd older than the pending Create is not theirs (Irp addresses are reused).
+- Unresolved Read/Write: `path: null`, `unresolved: true`, `detail.file_object`. Never guessed.
+- NT -> DOS: `\Device\HarddiskVolumeN` via `QueryDosDeviceW`, `\??\`, `\SystemRoot\`, `\Device\Mup\` -> UNC. Directory
+  paths have no trailing backslash (drive roots keep it).
+
+**Registry** (done, M3)
+- `KeyObject -> path` (capped, interned, tombstones). `\REGISTRY\MACHINE` -> `HKLM`; the current user's SID (from the
+  token) -> `HKCU`; `<SID>_Classes` -> `HKCU\Software\Classes`; other SIDs -> `HKU\<SID>`; app hives unchanged.
+- `KeyName`/`BaseName` are empty in practice; only a relative open (`BaseObject` + `RelativeName`) names a key and later
+  events resolve by `KeyObject`. A process' HKCU root appears as an absolute open of `\REGISTRY\USER\<SID>` the first time
+  it is used; a base opened before the trace is never named, so opens relative to it are `unresolved` (honest, not guessed).
+  A registry rundown (backlog, top priority) would fix this.
+- Opens through registry symlinks show `REPARSE`/`REPARSE_GLOBAL` statuses with `KeyObject = 0`.
+
+**Self-exclusion**
+- Always drop events from our own PID (in the callback, counted). Writing output to a file would otherwise feed back.
+
+### 5.7 Output model (JSONL, one event per line, stable schema)
+
+```json
+{"ts":"2026-12-13T11:31:02.123456Z","pid":1234,"tid":5678,"proc":"Discord.exe",
+ "kind":"file","op":"Write","path":"C:\\Users\\x\\AppData\\Roaming\\discord\\Local State",
+ "detail":{"offset":0,"size":4096,"flags":"0x60a00"},"unresolved":false}
+```
+
+- `--json` prints a header line first: `{"schema_version":1,"tool":"spyglass","version":"..."}`.
+- `kind`: `process | image | file | registry | network`.
+- `op` (as implemented): process/image `Start Stop Load Unload`; file `Open Create Read Write Delete Rename Link`;
+  registry `CreateKey OpenKey DeleteKey SetValue DeleteValue`.
+- Every `Open`/`Create` and every registry event carries `detail.status` (hex NTSTATUS, `null` only for a timed-out
+  file create) and `detail.status_name` for the common ones. Failed operations are reported, not hidden.
+- Rename: `path` is the NEW path, `detail.old_path` the old one. Registry: `detail.value` ("(Default)" for the unnamed
+  value), `detail.value_type`, `detail.size`, `detail.disposition` on CreateKey.
+- **The stream is not ordered by `ts`** (file creates are emitted at their End, or after a 5 s timeout, with the start
+  timestamp). Sort if you need an order.
+- Serialization uses `serde`; names are as written above (`kind` snake_case, `op` as listed).
+- **Pretty mode (the default on a TTY):** one aligned line per event. (Colors/layout polish belongs to M4/M6.)
+
+### 5.8 CLI (as implemented; `clap` derive)
+
+```
+spyglass [OPTIONS]
+  -p, --proc <NAME|PID>      repeatable; process name match is case-insensitive
+  -o, --ops <LIST>           proc,image,file,reg (alias registry); default all four.
+                             A provider is enabled in the session only if its op is listed
+                             (Kernel-Process is always on, see section 0)
+      --json                 JSONL output (default when stdout is not a TTY)
+      --raw                  debug: dump every event with its decoded TDH properties
+  -d, --duration <SECS>      stop automatically
+      --stats                print counts, ETW lost, channel drops, decode and table stats at exit
+  hidden: --debug-panic, --file-filter <full|no-status|none> (measurement aid), --reg-data (see below)
+```
+
+Not implemented yet (M4): `--children`, `--path <SUBSTR>`, `--output <FILE>`, color/pretty polish,
+pushing the process filter before decoding. A filter expression language is post-MVP.
+
+- Exit codes: 0 ok, 1 error (also when the session is stopped by someone else), 2 not elevated, 101 panic.
+- Closing stdout (`| head`) is detected on write and turns into a normal shutdown.
+- `--reg-data` is HIDDEN: the kernel supplies no value data on this Windows build, so using it prints one warning
+  (`registry value data is not provided by this Windows build`). The decoding code and its unit tests are kept for
+  builds that do supply data. Registry data would be opt-in anyway (traces can leak secrets).
+
+### 5.9 Elevation
+
+Check `TokenElevation` at startup. If the process is not elevated, print a clear
+one-line error ("Spyglass needs an elevated (Administrator) terminal to start
+kernel ETW providers") and exit with code 2. Do not auto-relaunch for the MVP.
+
+## 6. Dependencies (latest versions via `cargo add`)
+
+- `windows` with features, at minimum:
+  - `Win32_Foundation`
+  - `Win32_System_Diagnostics_Etw`
+  - `Win32_Security`
+  - `Win32_System_Threading`
+  - `Win32_System_Console`
+  - `Win32_System_Diagnostics_ToolHelp`
+  - `Win32_System_ProcessStatus`
+  - `Win32_Storage_FileSystem`
+  - `Win32_System_Time`
+
+  Add features only as needed.
+- `crossbeam-channel`, `serde`, `serde_json`, `clap` (derive), `anyhow` (bin),
+  `thiserror` (libs), `tracing` + `tracing-subscriber` (our own diagnostics, to
+  stderr), `owo-colors` or `anstream`/`anstyle` for pretty output, `time` or
+  `chrono` for timestamps.
+- Later: `ratatui` + `crossterm` (TUI), `hdrhistogram` (benchmarks).
+
+Release profile:
+```toml
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+# panic stays "unwind": see 5.1
+```
+
+## 7. Milestones (stop after each one)
+
+**M0 - Scaffold and session lifecycle: DONE** (`7e87cb5`). Session RAII stopped on normal exit, Ctrl+C, panic and
+external stop; stale sessions recovered; elevation check (exit 2); per-provider counters.
+
+**M1 - TDH decoder and processes: DONE** (`9cd783f`). Schema cache, hand-written decoder, `--raw`, process table with
+snapshot seeding, Start/Stop/Load/Unload with correct names and paths.
+
+**M2 - Files: DONE.** Kernel-File normalization with NTSTATUS, bounded FileObject/FileKey tables, event-id filter,
+out-of-order tolerance, delete-on-close approximation. Acceptance: admin test creates/writes/renames/deletes a temp
+file and finds every operation with the right drive-letter path, filtered to its own PID.
+
+**M3 - Registry: DONE.** Kernel-Registry normalization, `KeyObject` table, HKLM/HKCU mapping, WOW64 observed,
+value type/size. Acceptance: admin test creates `HKCU\Software\SpyglassTest\Run1`, sets values, deletes a value and
+the key, all with `HKCU\...` paths. Value data is not available on this build (section 0).
+
+**M4 - CLI: NEXT.** Push the filters down (process filter BEFORE TDH decoding; see the measured drop problem in
+section 0 and docs/ETW-NOTES.md), `--children`, `--path`, `--output`, pretty output polish, `--stats` polish,
+self-exclusion (done). Done when `spyglass -p notepad.exe -o file --json | jq .` works end to end and a registry
+stress run shows no channel drops for a filtered process.
+
+**M5 - Benchmark and README.** Release build. Trace while running `cargo build --release` on a large crate. Record
+events/sec, ETW lost, channel drops, decode us/event, peak working set (`GetProcessMemoryInfo`) and cold-start time
+in `docs/BENCHMARKS.md`. README gets a GIF/asciinema placeholder, an honest comparison with Procmon, and limitations
+(observation only, ETW latency, unresolved pre-existing keys, no registry data on this build, can be blinded by
+admin-level malware as shown at Black Hat EU 2021).
+
+**M6 - Live TUI ("the reel view").** Build a ratatui live stream with color per kind, a "top processes / top paths"
+side panel, events/sec sparkline, pause/scroll, an inline filter box, and keyboard-first controls. It must stay
+smooth at more than 10k events/sec. Render at a fixed rate (e.g. 30 fps) from a bounded buffer, and never render
+once per event.
+
+**Post-MVP backlog (priority order):**
+1. **Registry key rundown** (top priority): name keys that were opened before the trace started, so opens
+   relative to them stop being `unresolved`.
+2. File rundown (files opened before tracing).
+3. Opt-in "read the current value after SetValue" mode for registry data, clearly labeled as racy (the value may
+   change between the event and the read).
+4. Kernel-Network.
+5. Filter expression language.
+6. Stack traces via `ENABLE_TRACE_PARAMETERS` + stack extended data.
+7. Parquet sink; GUI (slint/egui); reusing `etw-core` for the DPC/ISR latency analyzer.
+
+## 8. Skills to use (if the `rust-cli-skills` plugin is available)
+
+Load the matching skill **before** starting the work it covers. If the skills
+aren't available in this session, say so once and continue without them.
+
+| When | Skill |
+|---|---|
+| Workspace, Cargo features, toolchain, linker/MSVC errors (M0) | `rust-build` |
+| Splitting crates or modules, deciding what goes in `etw-core` vs `tracer-engine` | `rust-design` |
+| Consumer thread, bounded channel, drop counting, shutdown/cancellation (M0, M1, M4) | `rust-concurrency` |
+| Error types, exit codes (elevation = 2), cleanup on failure | `rust-errors` |
+| TDH decoder, record parsing, JSONL sink, byte fidelity of UTF-16 strings (M1–M4) | `rust-io` |
+| clap flags, TTY vs pipe output, pretty vs JSON, `--stats` (M4) | `rust-cli-interface` |
+| Unit tests, fixtures, property tests for the decoder and the filter | `rust-testing` |
+| Exit status, Ctrl+C, real pipes, the `#[ignore]` admin integration tests | `rust-cli-testing` |
+| Hangs, leaked sessions, wrong output, any defect whose cause is unclear | `rust-debugging` |
+| Benchmarks, cold start, events/sec (M5) | `rust-performance` |
+| RAM target (<15 MB), allocation churn in the hot path (M5) | `rust-memory` |
+| Release binaries, installer or winget, GitHub Releases | `rust-distribution` |
+
+### Other installed tooling
+
+**ECC (Everything Claude Code), if installed:**
+- **This file wins** over ECC rules whenever they conflict: milestones, the
+  "no ETW crate" rule, the dependency policy, and the stop-after-each-milestone
+  workflow.
+- Use ECC's planner/architect only together with plan mode for a milestone. Do
+  not let them re-plan the whole project.
+- Use ECC's build-error resolver for MSVC/linker/windows-rs feature errors.
+- Use ECC's security reviewer on every change to `etw-core` (unsafe, FFI,
+  buffer lengths, lifetimes).
+- Do not run two reviewers on the same diff. The end-of-milestone review is
+  `/code-review` (the code-review plugin), unless the user says otherwise.
+
+**Final check at the end of each milestone:** fmt, clippy and tests are green,
+the milestone's acceptance criteria are demonstrated, then run `/code-review`.
+
+## 9. Known pitfalls checklist
+
+- [ ] The callback is too slow → dropped events. Keep it copy-and-push only.
+- [ ] Leaked sessions after a crash → stop by name on startup and in the panic
+      hook.
+- [ ] Our own output creates a feedback loop → self-PID exclusion.
+- [ ] PID reuse → key by sequence number or start time.
+- [ ] Pointer size per event header flag → don't assume 8 bytes.
+- [ ] Unresolved FileObjects for files opened before tracing → mark them, don't
+      guess.
+- [ ] `FILEIO` keyword floods → off by default.
+- [ ] Wrong IDs or keywords from memory → verify against the manifest and record
+      them in ETW-NOTES.md.
+- [ ] Clock: FILETIME → UTC RFC 3339 with microseconds.
+- [ ] ETW delivers events out of order across per-CPU buffers -> tombstones, never trust an older End, do not assume
+      `ts`-ordered output.
+- [ ] Irp addresses are reused constantly -> an Irp is only a short-lived correlation key.
+- [ ] TDH size race -> retry loop; negative-cache only NOT_FOUND.
+- [ ] Registry `KeyName`/`BaseName` are empty and value data is not captured on this build -> do not build features
+      on them; check `docs/ETW-NOTES.md` before relying on a field.
+- [ ] A relative registry open whose base was opened before the trace is unresolvable -> report it unresolved.
+- [ ] Decode thread slower than ETW under registry/file load -> channel drops; measure with `--stats` and filter early.

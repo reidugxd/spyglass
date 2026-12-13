@@ -1,13 +1,16 @@
 //! Correlation state: what the engine remembers between events.
 
+pub mod capped;
 pub mod file;
 pub mod process;
+pub mod registry;
 
 use crate::model::Event;
 use crate::normalize::file::finish_create;
 use etw_core::winutil::DosDevices;
 use file::{DEFAULT_CAP, FileTable, PENDING_TIMEOUT, PendingCreates, TableSizes};
 use process::ProcessTable;
+use registry::{KeySizes, KeyTable};
 use std::time::Instant;
 
 pub struct FileState {
@@ -19,6 +22,11 @@ pub struct State {
     pub processes: ProcessTable,
     pub dos: DosDevices,
     pub files: FileState,
+    pub registry: KeyTable,
+    /// SID of the user running spyglass: its hive is shown as `HKCU`.
+    pub user_sid: Option<String>,
+    /// Decode registry value data (`--reg-data`); off by default because traces can leak secrets.
+    pub reg_data: bool,
     /// Events produced as a side effect of handling another event (a replaced or timed-out
     /// pending create). The worker drains it after every event.
     pub queue: Vec<Event>,
@@ -37,6 +45,9 @@ impl State {
                 table: FileTable::new(cap),
                 pending: PendingCreates::default(),
             },
+            registry: KeyTable::new(cap),
+            user_sid: None,
+            reg_data: false,
             queue: Vec::new(),
         }
     }
@@ -45,6 +56,7 @@ impl State {
     /// OperationEnd (emitted with `status: null`).
     pub fn maintain(&mut self, now: Instant) {
         self.files.table.expire_tombstones(now);
+        self.registry.expire_tombstones(now);
         for pc in self.files.pending.drain_expired(now, PENDING_TIMEOUT) {
             let e = finish_create(self, pc, None, None, None);
             self.queue.push(e);
@@ -61,6 +73,20 @@ impl State {
             let e = finish_create(self, pc, None, None, None);
             self.queue.push(e);
         }
+    }
+
+    pub fn with_user_sid(mut self, sid: impl Into<String>) -> Self {
+        self.user_sid = Some(sid.into());
+        self
+    }
+
+    pub fn with_reg_data(mut self, on: bool) -> Self {
+        self.reg_data = on;
+        self
+    }
+
+    pub fn key_sizes(&self) -> KeySizes {
+        self.registry.sizes()
     }
 
     pub fn sizes(&self) -> TableSizes {
