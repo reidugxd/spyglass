@@ -177,7 +177,7 @@ fn dump_raw_registry_sequence() {
     let name = format!("Spyglass-M3-raw-{}", std::process::id());
     let cfg = SessionConfig::new(name.clone());
     let stream = EventStream {
-        capacity: 262_144,
+        budget_bytes: 256 * 1024 * 1024,
         forward: vec![KERNEL_REGISTRY.guid],
         exclude_pid: 0,
     };
@@ -270,7 +270,7 @@ fn trace_registry(
     let name = format!("Spyglass-M3-{tag}-{}", std::process::id());
     let cfg = SessionConfig::new(name.clone());
     let stream = EventStream {
-        capacity: 262_144,
+        budget_bytes: 256 * 1024 * 1024,
         forward: vec![KERNEL_REGISTRY.guid],
         exclude_pid: 0,
     };

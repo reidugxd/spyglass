@@ -7,9 +7,10 @@ use windows::Win32::Storage::FileSystem::QueryDosDeviceW;
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
+use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    QueryFullProcessImageNameW,
+    GetCurrentProcess, GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::core::{PCWSTR, PWSTR};
 
@@ -107,6 +108,17 @@ pub fn snapshot_processes() -> Result<Vec<ProcessEntry>> {
         more = unsafe { Process32NextW(snap.0, &mut entry) }.is_ok();
     }
     Ok(out)
+}
+
+/// Memory of this process as `(current, peak)` working set in bytes.
+pub fn working_set_bytes() -> Option<(u64, u64)> {
+    let mut c = PROCESS_MEMORY_COUNTERS {
+        cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        ..PROCESS_MEMORY_COUNTERS::default()
+    };
+    // SAFETY: `c.cb` is set and `c` outlives the call; GetCurrentProcess is a pseudo-handle.
+    unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) }.ok()?;
+    Some((c.WorkingSetSize as u64, c.PeakWorkingSetSize as u64))
 }
 
 /// Maps kernel NT paths (`\Device\HarddiskVolume3\...`) to DOS paths (`C:\...`).
@@ -270,6 +282,12 @@ mod tests {
         ] {
             assert_eq!(t.to_dos_path(p), p);
         }
+    }
+
+    #[test]
+    fn working_set_reports_plausible_numbers() {
+        let (now, peak) = working_set_bytes().unwrap();
+        assert!(now > 1024 * 1024 && peak >= now, "now={now} peak={peak}");
     }
 
     #[test]

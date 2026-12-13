@@ -160,6 +160,17 @@ impl FileTable {
         closed
     }
 
+    /// A Close logged under a process we are not following (System, the cache manager): evict the
+    /// entry if we hold it, but leave no tombstone (it would only churn the bounded tombstone set
+    /// with objects of processes we ignore).
+    pub fn on_close_quiet(&mut self, object: u64) -> Option<OpenFile> {
+        let closed = self.objects.remove(object);
+        if closed.is_some() {
+            self.closed += 1;
+        }
+        closed
+    }
+
     /// A failed create has no matching Close; drop its entry right away.
     pub fn forget_object(&mut self, object: u64) {
         if self.objects.remove(object).is_some() {

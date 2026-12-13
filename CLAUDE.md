@@ -40,11 +40,16 @@ Reality that differs from, or adds to, the original plan:
   older Create must not be undone) and never trust an End older than the Create it would complete.
 - **TDH needs a retry loop** on `ERROR_INSUFFICIENT_BUFFER` (the size can change between the two calls); the
   schema cache stores a failure only for a definitive `ERROR_NOT_FOUND`.
-- **Known open problem (M4): channel drops under bursts.** Under a heavy registry load (55-65k events/s) the bounded
-  channel (65 536 slots) drops 6-20 % of the forwarded events (counted in `--stats`, never silent), although the decode
-  thread is only 10-23 % busy in the release build (2-4 us/event). Measured cause: ETW delivers events in bursts (the queue
-  peaks at 105k-142k events); a 1 048 576-slot channel gave 0 drops but costs ~100 MB of up-front allocation. The decode
-  speed is not the problem. Numbers: `docs/ETW-NOTES.md` ("M3 follow-up").
+- **Queue (M4): byte-budget, not a bounded channel.** ETW delivers events in bursts (the queue peaks at 100-140k events at
+  55-65k events/s). `etw_core::queue` is an unbounded channel plus a 64 MB in-flight byte budget (hidden
+  `--channel-capacity <MB>`); stress runs show 0 drops at 35-44 MB peak RAM. Decode speed was never the problem (2-4 us/event
+  release, 10-20 % busy), so there is no parallel or hand-rolled decoding. Numbers: `docs/ETW-NOTES.md` ("M4").
+- **The process filter runs BEFORE TDH decoding** (known, unselected PIDs are skipped; Kernel-Process events and unknown PIDs
+  never are; an OperationEnd that completes a pending Create never is; a `Close`/`CloseKey` is not decoded but still evicts its
+  entry from a raw pointer peek, because it can be logged under another PID, e.g. System). The file/registry tables therefore
+  learn only from selected processes.
+- **PowerShell corrupts non-ASCII when piping, in 5.1 AND in 7** (the console code page decodes spyglass' UTF-8); see README for the
+  exact settings. Pretty mode on a live console was not tested by Claude (the owner reviews it).
 
 ## 1. What we are building
 
@@ -321,24 +326,28 @@ table above, update the table in this file too.
 ```
 spyglass [OPTIONS]
   -p, --proc <NAME|PID>      repeatable; process name match is case-insensitive
+      --children             also the descendants of the selected processes
   -o, --ops <LIST>           proc,image,file,reg (alias registry); default all four.
                              A provider is enabled in the session only if its op is listed
                              (Kernel-Process is always on, see section 0)
+      --path <SUBSTR>        only events whose path (or old_path) contains SUBSTR, case-insensitive
       --json                 JSONL output (default when stdout is not a TTY)
+      --output <FILE>        JSONL to a file (opened before the session starts; bad path = exit 1)
+      --all                  pretty mode only: also show successful OpenKey (hidden by default)
       --raw                  debug: dump every event with its decoded TDH properties
   -d, --duration <SECS>      stop automatically
-      --stats                print counts, ETW lost, channel drops, decode and table stats at exit
-  hidden: --debug-panic, --file-filter <full|no-status|none> (measurement aid), --reg-data (see below)
+      --stats                counters at exit: ETW lost, queue peak, decode us/event, tables, memory
+  hidden: --debug-panic, --file-filter <full|no-status|none>, --channel-capacity <MB>, --reg-data
 ```
 
-Not implemented yet (M4): `--children`, `--path <SUBSTR>`, `--output <FILE>`, color/pretty polish,
-pushing the process filter before decoding. A filter expression language is post-MVP.
+A filter expression language is post-MVP.
 
 - Exit codes: 0 ok, 1 error (also when the session is stopped by someone else), 2 not elevated, 101 panic.
-- Closing stdout (`| head`) is detected on write and turns into a normal shutdown.
+- Closing stdout (`| head`, jq exits) is detected on write and turns into a normal shutdown with exit 0.
+- Pretty output: colored by kind (process magenta, image blue, file green, registry yellow), failures in red with their
+  status name, paths shortened in the middle to the terminal width, `NO_COLOR`/pipes respected via `anstream`.
 - `--reg-data` is HIDDEN: the kernel supplies no value data on this Windows build, so using it prints one warning
-  (`registry value data is not provided by this Windows build`). The decoding code and its unit tests are kept for
-  builds that do supply data. Registry data would be opt-in anyway (traces can leak secrets).
+  (`registry value data is not provided by this Windows build`). The decoding code and its unit tests are kept.
 
 ### 5.9 Elevation
 
@@ -391,12 +400,12 @@ file and finds every operation with the right drive-letter path, filtered to its
 value type/size. Acceptance: admin test creates `HKCU\Software\SpyglassTest\Run1`, sets values, deletes a value and
 the key, all with `HKCU\...` paths. Value data is not available on this build (section 0).
 
-**M4 - CLI: NEXT.** Push the filters down (process filter BEFORE TDH decoding; see the measured drop problem in
-section 0 and docs/ETW-NOTES.md), `--children`, `--path`, `--output`, pretty output polish, `--stats` polish,
-self-exclusion (done). Done when `spyglass -p notepad.exe -o file --json | jq .` works end to end and a registry
-stress run shows no channel drops for a filtered process.
+**M4 - CLI: DONE.** Byte-budget queue (0 drops in the registry stress), process filter before decoding, `--children`,
+`--path`, `--output`, pretty output with colors and `--all`, `--stats` with decode us/event and memory, closed-pipe exit 0.
+Acceptance: `spyglass -p notepad.exe -o file --json | jq .` works end to end (verified literally, Windows PowerShell 5.1).
 
-**M5 - Benchmark and README.** Release build. Trace while running `cargo build --release` on a large crate. Record
+**M5 - Benchmark and README.** Release build. **Report RAM as two numbers: idle/typical (against the <15 MB target) and the
+stress peak; never tune the target to fit the result** (M4 measured idle 12.6-14.1 MB peak, typical 15.4-19.5 MB peak, stress 35-44 MB). Trace while running `cargo build --release` on a large crate. Record
 events/sec, ETW lost, channel drops, decode us/event, peak working set (`GetProcessMemoryInfo`) and cold-start time
 in `docs/BENCHMARKS.md`. README gets a GIF/asciinema placeholder, an honest comparison with Procmon, and limitations
 (observation only, ETW latency, unresolved pre-existing keys, no registry data on this build, can be blinded by

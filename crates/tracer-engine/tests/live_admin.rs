@@ -66,7 +66,7 @@ fn run_trace(
     let name = session_name(tag);
     let cfg = SessionConfig::new(name.clone());
     let stream = EventStream {
-        capacity: 262_144,
+        budget_bytes: 256 * 1024 * 1024,
         forward,
         exclude_pid,
     };

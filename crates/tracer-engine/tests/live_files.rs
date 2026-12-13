@@ -51,7 +51,7 @@ fn trace_own_pid_files(tag: &str, workload: impl FnOnce()) -> Run {
     let name = format!("Spyglass-M2-{tag}-{}", std::process::id());
     let cfg = SessionConfig::new(name.clone());
     let stream = EventStream {
-        capacity: 262_144,
+        budget_bytes: 256 * 1024 * 1024,
         forward: vec![KERNEL_FILE.guid],
         exclude_pid: 0, // we ARE the traced process here
     };

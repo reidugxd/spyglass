@@ -272,3 +272,82 @@ What this shows (and what it does not):
   in-flight budget), not from a larger bounded channel.
 - Printing costs about 2 us/event more (JSON serialization + output) and 0.7-1 s of CPU per 10 s at this rate.
 - Not measured: a real `cargo build` workload (M5), other event mixes, longer runs.
+
+
+## M4: byte-budget queue, filters before decoding, output (2026-12-13)
+
+**Queue.** The bounded crossbeam channel is replaced by `etw_core::queue`: an UNBOUNDED channel plus a BYTE budget (default 64 MB,
+hidden `--channel-capacity <MB>`). The callback adds the footprint of each copied event (struct + payload) to an atomic counter before
+sending and drops the event, counting it, when the budget would be exceeded; the receiver subtracts on receive. Nothing is allocated
+for the queue except what is in flight. `--stats` prints `peak_queue_mb`.
+
+**Process filter before decoding.** On the decode thread, an event whose header PID belongs to a KNOWN process that is not selected
+by `-p` (or, with `--children`, not a descendant of a selected one) is skipped before any TDH work. Kernel-Process events are never
+skipped (they feed the process table and the tracking set); an unknown PID is decoded (cannot tell). Consequence, documented and
+accepted: the file/registry tables learn only from selected processes, so a `FileKey` first named by an unselected process resolves
+less often in a selected one (reported `unresolved`, never guessed).
+
+**Release-build stress gate** (the same registry-read loop as before, 10 s runs, 2 runs per row, default 64 MB budget; numbers
+of the FINAL binary, after the code-review fixes):
+
+| variant | registry events/s | decode us/event | skipped before decode | CPU / 10 s | peak RAM | peak queue | drops |
+|---|---|---|---|---|---|---|---|
+| `-o reg -p __none__` | 68 697 / 69 348 | 0.14 / 0.14 (24 / 30 events decoded) | 693 777 / 700 359 | 0.44 / 0.39 s | 35.0 / 34.7 MB | 8.4 / 10.3 MB | **0 / 0** |
+| `-o reg -p <the workload's pid>` (prints ~94 MB) | 64 918 / 64 640 | 2.98 / 3.01 | 44 379 / 49 474 | 2.30 / 1.88 s | 41.4 / 44.1 MB | 22.2 / 26.1 MB | **0 / 0** |
+| `-o reg` (prints everything, ~101 MB) | 64 616 / 63 986 | 3.17 / 3.17 | 0 | 2.13 / 2.22 s | 44.0 / 42.7 MB | 25.3 / 21.7 MB | **0 / 0** |
+
+(An earlier round on the same code before the review fixes: also 0 drops, 55-61k events/s, 28.7-41.8 MB peak.) Before M4 (65 536-slot
+bounded channel, same workload): 7-21 % drops, CPU 1.1-2.1 s, RAM about 40 MB; with a 1 048 576-slot bounded channel: 0 drops but about
+145 MB. The byte-budget queue keeps the zero drops at 35-44 MB. ETW lost 0 events in every run. Not measured: a real `cargo build`
+workload, runs longer than 10 s, other machines (M5).
+
+**RAM, two numbers (CLAUDE.md M5 note: do not tune the target to fit).** Peak working set of the release build (sampled, 10 s runs):
+- idle (all ops enabled, nothing printed, `-p __none__`, desktop at rest, about 4 500 registry events/s): 14.1 / 12.6 MB
+  (the working set at exit was 7.5-7.6 MB);
+- typical (all ops, JSON printed, desktop at rest, about 4 700-6 000 registry events/s): 16.1 / 15.4 MB (first round: 19.5 / 16.7 MB),
+  which is AT or ABOVE the 15 MB target;
+- stress peak: 35-44 MB (table above).
+
+**Literal acceptance check:** `spyglass -p notepad.exe -o file --json -d 12 | jq -c .` in Windows PowerShell 5.1: jq exited 0 on all
+7 173 lines, the header had `schema_version` 1, Notepad's opens of the temp file were reported with their status. `--children`
+(cmd.exe -> ping.exe) shows ping.exe's Start only with the flag; `--path` keeps only matching events; `--output` writes the same
+JSONL to a file with no feedback loop and a bad path fails in 68 ms with exit 1 before any session starts.
+
+**Closed pipe.** `spyglass -o proc --json -d 60 | jq -n 'first(inputs)'`: jq exits after one event, spyglass notices the failed write,
+runs its normal shutdown (stats printed, exit path Ok), the session is gone, no panic; the pipeline ended in 6 s of a 60 s duration.
+
+**Non-ASCII output through a PowerShell pipe (observed, both versions).** Spyglass writes UTF-8. PowerShell decodes native output with
+`[Console]::OutputEncoding` and re-encodes it for the next command with `$OutputEncoding`.
+
+| `spyglass ... \| jq -r .path` with `încercare-ș.txt` | defaults | only `[Console]::OutputEncoding` = UTF-8 | both UTF-8 |
+|---|---|---|---|
+| PowerShell 7.7.1 (`[Console]::OutputEncoding` ibm850, `$OutputEncoding` utf-8) | corrupted (`├«ncercare-╚Ö`) | correct | correct |
+| Windows PowerShell 5.1 (ibm850, `$OutputEncoding` us-ascii) | corrupted (`??ncercare-??`) | corrupted (`?ncercare-?`) | correct |
+
+An earlier note here and in the README claimed PowerShell 7 was fine by default; that was an assumption and the measurement disproves it.
+`--output FILE` is byte-exact UTF-8 regardless. Pretty mode on a live console was not tested by me (my runs have redirected output); it is
+covered by unit tests (alignment, colors, truncation, unicode, `NO_COLOR` via `anstream`), and Rust's console writer uses `WriteConsoleW`.
+
+**Close/CloseKey logged under another PID (found by a review question, fixed).** With the process filter before decoding, a Kernel-File
+`Close` or Kernel-Registry `CloseKey` logged under an unselected PID (System, the cache manager) was skipped, so the selected process'
+entry was never evicted. Same file workload (300 files created, read and deleted by a PowerShell script, `-o file`, release build):
+
+| | added | closed | forgotten (failed creates) | still in the table at the end |
+|---|---|---|---|---|
+| `-p <pid>`, BEFORE the fix (2 runs) | 10 414 / 10 430 | 7 979 / 7 989 | 2 161 / 2 132 | **274 / 309** |
+| `-p <pid>`, AFTER the fix (2 runs) | 10 014 / 10 481 | 7 980 / 8 322 | 2 034 / 2 159 | **0 / 0** (15 629 / 8 452 closes evicted without decoding) |
+| no `-p`, whole system, BEFORE | 68 151 / 59 002 | 54 480 / 39 824 | 12 431 / 18 785 | 1 240 / 393 |
+| no `-p`, whole system, AFTER | 42 477 / 19 898 | 27 438 / 15 180 | 13 576 / 4 700 | 1 463 / 18 |
+
+The invariant `added = closed + forgotten + evictions + remaining` held in every run. The no-`-p` rows vary with what the machine was doing;
+they show that the unfiltered path (every Close decoded) was never affected. The fix: a Close/CloseKey of an unselected process is NOT
+decoded with TDH but evicted from a raw peek at the object pointer (a test checks the fixed offset against the manifest: `FileObject` is the
+2nd pointer of Close v1 and the 3rd of v0, `KeyObject` the 1st of CloseKey); it leaves no tombstone. Known remaining edge: a Close logged
+under another PID for an object whose Create has not arrived yet (out-of-order) leaves no tombstone, so a late Create could add it back
+until the cap evicts it; and a delete-on-close Delete caused by such a Close is not reported.
+
+**Final binary, same stress runs after the Close fast path** (release, 10 runs: 6 stress + 2 idle + 2 typical): 0 channel drops in all of
+them. `-o reg -p __none__`: 63.4-63.9k events/s, CPU 0.27-0.52 s, peak RAM 31.5-32.1 MB, 236 449 CloseKey events evicted without
+decoding; `-o reg -p <pid>` and `-o reg`: 57.8-59.6k events/s, CPU 2.5-2.8 s, peak RAM 37.6-40.7 MB. RAM at rest: idle 13.6-13.9 MB peak,
+typical (JSON printed) 16.1-17.8 MB peak (the M5 report keeps these two numbers separate from the stress peak and does not adjust the
+15 MB target).

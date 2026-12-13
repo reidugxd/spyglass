@@ -3,9 +3,8 @@
 use crate::consumer::{Consumer, CounterSnapshot, Counters, EventStream, Shared, Sink};
 use crate::error::Result;
 use crate::provider::Provider;
-use crate::record::OwnedEvent;
+use crate::queue::{EventReceiver, event_queue};
 use crate::session::{EtwStats, Session, SessionConfig};
-use crossbeam_channel::Receiver;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -33,14 +32,14 @@ impl LiveTrace {
         Self::start_inner(cfg, providers, None)
     }
 
-    /// Counting plus a bounded channel of owned events for the decode side. The channel
+    /// Counting plus a byte-budgeted queue of owned events for the decode side. The channel
     /// disconnects once `shutdown` has completed, which is the receiver's signal to finish.
     pub fn start_streaming(
         cfg: &SessionConfig,
         providers: &[Provider],
         stream: &EventStream,
-    ) -> Result<(Self, Receiver<OwnedEvent>)> {
-        let (tx, rx) = crossbeam_channel::bounded(stream.capacity.max(1));
+    ) -> Result<(Self, EventReceiver)> {
+        let (tx, rx) = event_queue(stream.budget_bytes);
         let trace = Self::start_inner(cfg, providers, Some(Sink::new(tx, stream)))?;
         Ok((trace, rx))
     }

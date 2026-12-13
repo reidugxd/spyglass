@@ -1,14 +1,14 @@
 //! The decode side: `OwnedEvent` -> TDH decode (cached) -> normalize -> filter -> sink.
 
-use crate::filter::ProcFilter;
+use crate::filter::{Early, PathFilter, ProcFilter, ProcessScope};
 use crate::model::{Event, Kind};
 use crate::normalize::{file, normalize};
 use crate::state::State;
 use crate::state::file::TableSizes;
 use crate::state::process::GRACE;
 use crate::state::registry::KeySizes;
-use crossbeam_channel::{Receiver, RecvTimeoutError};
 use etw_core::provider::{KERNEL_FILE, KERNEL_PROCESS, KERNEL_REGISTRY};
+use etw_core::queue::{EventReceiver, RecvTimeoutError};
 use etw_core::record::OwnedEvent;
 use etw_core::tdh::{CacheStats, Decoded, SchemaCache, decode_properties};
 use etw_core::time::filetime_to_rfc3339;
@@ -79,6 +79,10 @@ pub struct WorkerConfig {
     /// Emit `Output::Raw` for every received event instead of normalized events.
     pub raw: bool,
     pub filter: ProcFilter,
+    /// `--children`: also select the descendants of the selected processes.
+    pub children: bool,
+    /// `--path`: substring the event's path must contain.
+    pub path: PathFilter,
     /// Kinds that are printed. Events of other kinds are still normalized (they keep the
     /// process and file tables current) but not emitted: e.g. `-o file` needs process start
     /// events to learn process names, without printing them.
@@ -90,6 +94,8 @@ impl Default for WorkerConfig {
         Self {
             raw: false,
             filter: ProcFilter::default(),
+            children: false,
+            path: PathFilter::default(),
             kinds: vec![
                 Kind::Process,
                 Kind::Image,
@@ -104,8 +110,14 @@ impl Default for WorkerConfig {
 #[derive(Debug, Clone, Default)]
 pub struct WorkerStats {
     pub received: u64,
-    /// Largest number of events seen waiting in the channel when the decode thread took one.
+    /// Largest number of events seen waiting in the queue when the decode thread took one.
     pub peak_queue: usize,
+    /// Events skipped BEFORE TDH decoding because their (known) process is not selected.
+    pub skipped_prefilter: u64,
+    /// Close/CloseKey of unselected processes handled WITHOUT decoding (they only evict an entry).
+    pub fast_closes: u64,
+    /// Highest number of bytes of copied events in flight (the queue budget is measured in these).
+    pub peak_queue_bytes: usize,
     /// Total time spent inside `Worker::handle` (TDH decode + normalize + filter), in nanoseconds.
     pub busy_ns: u64,
     pub decoded: u64,
@@ -130,6 +142,7 @@ pub struct WorkerStats {
 
 pub struct Worker {
     cfg: WorkerConfig,
+    scope: ProcessScope,
     cache: SchemaCache,
     pub state: State,
     pub stats: WorkerStats,
@@ -160,8 +173,11 @@ impl WorkerStats {
 
 impl Worker {
     pub fn new(cfg: WorkerConfig, state: State) -> Self {
+        let mut scope = ProcessScope::new(cfg.filter.clone(), cfg.children);
+        scope.seed(&state.processes);
         Self {
             cfg,
+            scope,
             cache: SchemaCache::new(),
             state,
             stats: WorkerStats::default(),
@@ -186,6 +202,28 @@ impl Worker {
 
     fn handle_inner(&mut self, ev: &OwnedEvent, out: &mut dyn FnMut(Output)) {
         self.stats.received += 1;
+        // Process filter BEFORE any TDH work. Kernel-Process events are never skipped (they feed
+        // the process table and the tracking set); a PID we cannot name is decoded.
+        // An OperationEnd that completes a pending Create is kept whatever PID it carries: an
+        // asynchronous completion can be logged under another process.
+        let completes_pending = ev.provider() == KERNEL_FILE.guid
+            && ev.id() == file::EVT_OPERATION_END
+            && peek_pointer(&ev.user_data, ev.pointer_size())
+                .is_some_and(|irp| self.state.files.pending.contains(irp));
+        if ev.provider() != KERNEL_PROCESS.guid
+            && !completes_pending
+            && self.scope.early(ev.pid(), &self.state.processes) == Early::Skip
+        {
+            // A Close can be logged under another process (System, the cache manager) than the
+            // one that opened the object. Skipping it would leave a followed process' entry in
+            // the table forever, so closes are evicted from a raw peek at the object pointer.
+            if self.fast_close(ev) {
+                self.stats.fast_closes += 1;
+            } else {
+                self.stats.skipped_prefilter += 1;
+            }
+            return;
+        }
         // OperationEnd is by far the most frequent file event and only matters when a Create
         // is waiting for it. `Irp` is its first property (a pointer; verified against the
         // manifest by a test), so peek at it and drop the rest before any TDH work.
@@ -239,6 +277,9 @@ impl Worker {
 
         // Always run the normalizers: they keep the process table current.
         let normalized = normalize(ev, &decoded, &mut self.state, Instant::now());
+        if ev.provider() == KERNEL_PROCESS.guid {
+            self.track_process(ev, &decoded);
+        }
 
         if self.cfg.raw {
             if self.raw_matches(ev, &decoded) {
@@ -261,10 +302,52 @@ impl Worker {
         }
     }
 
+    /// Evicts the object named by a Kernel-File `Close` (14) or Kernel-Registry `CloseKey` (13)
+    /// without TDH decoding. Returns `false` for anything else. The object pointer sits at a fixed
+    /// place (checked against the manifest by a test): `FileObject` is the 2nd pointer of Close v1
+    /// and the 3rd of v0, `KeyObject` the 1st of CloseKey.
+    fn fast_close(&mut self, ev: &OwnedEvent) -> bool {
+        let ptr = ev.pointer_size();
+        if ev.provider() == KERNEL_FILE.guid && ev.id() == file::EVT_CLOSE {
+            let slot = match ev.version() {
+                0 => 2,
+                1 => 1,
+                _ => return false,
+            };
+            if let Some(object) = peek_pointer(ev.user_data.get(slot * ptr..).unwrap_or(&[]), ptr) {
+                self.state.files.table.on_close_quiet(object);
+                return true;
+            }
+        } else if ev.provider() == KERNEL_REGISTRY.guid
+            && ev.id() == 13
+            && let Some(key) = peek_pointer(&ev.user_data, ptr)
+        {
+            self.state.registry.on_close_quiet(key);
+            return true;
+        }
+        false
+    }
+
+    /// Keeps the tracking set current from process start/rundown/stop events.
+    fn track_process(&mut self, ev: &OwnedEvent, d: &Decoded) {
+        let Some(pid) = d.u64("ProcessID").and_then(|v| u32::try_from(v).ok()) else {
+            return;
+        };
+        match ev.id() {
+            1 | 15 => {
+                if let Some(info) = self.state.processes.lookup(pid).cloned() {
+                    self.scope.on_start(&info);
+                }
+            }
+            2 => self.scope.on_stop(pid, Instant::now()),
+            _ => {}
+        }
+    }
+
     fn emit_event(&mut self, e: Event, out: &mut dyn FnMut(Output)) {
         if !self.cfg.kinds.contains(&e.kind) {
             self.stats.suppressed_kind += 1;
-        } else if self.cfg.filter.matches(e.pid, e.process.as_deref()) {
+        } else if self.scope.selects(e.pid, e.process.as_deref()) && self.cfg.path.matches(&e) {
             self.stats.emitted += 1;
             out(Output::Event(e));
         } else {
@@ -286,19 +369,20 @@ impl Worker {
 
     /// For `--raw` the header PID may be the creator and the payload PID the subject; accept either.
     fn raw_matches(&self, ev: &OwnedEvent, d: &Decoded) -> bool {
-        if self.cfg.filter.is_empty() {
+        if self.scope.selects_all() {
             return true;
         }
         let name_of = |pid: u32| self.state.processes.lookup(pid).map(|p| p.name.clone());
         let header = ev.pid();
         let payload = d.u64("ProcessID").and_then(|v| u32::try_from(v).ok());
-        self.cfg.filter.matches(header, name_of(header).as_deref())
-            || payload.is_some_and(|p| self.cfg.filter.matches(p, name_of(p).as_deref()))
+        self.scope.selects(header, name_of(header).as_deref())
+            || payload.is_some_and(|p| self.scope.selects(p, name_of(p).as_deref()))
     }
 
     /// Housekeeping (process grace period, tombstones, pending-create timeouts).
     pub fn purge(&mut self, now: Instant, out: &mut dyn FnMut(Output)) {
         self.state.processes.purge(now, GRACE);
+        self.scope.purge(now);
         self.state.maintain(now);
         self.drain_queue(out);
     }
@@ -341,7 +425,7 @@ fn raw_record(
 }
 
 /// Runs until the sender side of the channel is gone and the channel is drained.
-pub fn run(rx: &Receiver<OwnedEvent>, worker: &mut Worker, sink: &mut dyn Sink) {
+pub fn run(rx: &EventReceiver, worker: &mut Worker, sink: &mut dyn Sink) {
     let mut last_purge = Instant::now();
     loop {
         match rx.recv_timeout(Duration::from_millis(50)) {
@@ -357,6 +441,7 @@ pub fn run(rx: &Receiver<OwnedEvent>, worker: &mut Worker, sink: &mut dyn Sink) 
             last_purge = Instant::now();
         }
     }
+    worker.stats.peak_queue_bytes = rx.peak_bytes();
     worker.finish(&mut |o| sink.emit(o));
     sink.idle();
 }

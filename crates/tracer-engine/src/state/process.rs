@@ -102,6 +102,11 @@ impl ProcessTable {
         }
     }
 
+    /// The current incarnation of every known pid.
+    pub fn iter(&self) -> impl Iterator<Item = &ProcInfo> {
+        self.current.values().filter_map(|k| self.entries.get(k))
+    }
+
     /// Most recent incarnation of `pid`.
     pub fn lookup(&self, pid: u32) -> Option<&ProcInfo> {
         self.current.get(&pid).and_then(|k| self.entries.get(k))

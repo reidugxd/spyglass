@@ -1,8 +1,8 @@
 //! End-to-end through the REAL TDH (manifest schemas), without ETW or elevation: hand-built
 //! Kernel-Process payloads go through schema lookup, decode, normalize, filter and sink.
 
-use crossbeam_channel::bounded;
 use etw_core::provider::KERNEL_PROCESS;
+use etw_core::queue::event_queue;
 use etw_core::record::OwnedEvent;
 use etw_core::winutil::DosDevices;
 use serde_json::json;
@@ -299,9 +299,9 @@ fn unknown_event_without_a_schema_is_counted() {
 
 #[test]
 fn run_drains_the_channel_then_stops_when_the_sender_is_gone() {
-    let (tx, rx) = bounded(16);
+    let (tx, rx) = event_queue(1 << 20);
     for ev in lifecycle() {
-        tx.send(ev).unwrap();
+        tx.try_send(ev).unwrap();
     }
     drop(tx); // what LiveTrace::shutdown does by freeing the callback context
     let mut w = Worker::new(WorkerConfig::default(), state());

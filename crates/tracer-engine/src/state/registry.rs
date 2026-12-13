@@ -75,6 +75,15 @@ impl KeyTable {
         closed
     }
 
+    /// CloseKey logged under a process we are not following: evict if held, no tombstone.
+    pub fn on_close_quiet(&mut self, key: u64) -> Option<Arc<str>> {
+        let closed = self.keys.remove(key);
+        if closed.is_some() {
+            self.closed += 1;
+        }
+        closed
+    }
+
     pub fn expire_tombstones(&mut self, now: Instant) {
         self.tombstones.expire(now);
     }

@@ -49,6 +49,11 @@ impl OwnedEvent {
         }
     }
 
+    /// Bytes this event occupies while queued (struct + payload); the unit of the queue budget.
+    pub fn footprint(&self) -> usize {
+        size_of::<Self>() + self.user_data.len()
+    }
+
     pub fn provider(&self) -> GUID {
         self.header.ProviderId
     }

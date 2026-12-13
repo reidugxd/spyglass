@@ -7,9 +7,9 @@
 
 use crate::error::{Error, Result};
 use crate::provider::{KERNEL_FILE, KERNEL_PROCESS, KERNEL_REGISTRY};
+use crate::queue::{EventSender, SendFailure};
 use crate::record::OwnedEvent;
 use crate::session::to_wide;
-use crossbeam_channel::Sender;
 use std::ffi::c_void;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -38,7 +38,7 @@ pub struct Counters {
     other: AtomicU64,
     /// Events copied into the channel.
     forwarded: AtomicU64,
-    /// Events discarded because the channel was full (never blocks the callback).
+    /// Events discarded because the queue budget was exhausted (never blocks the callback).
     channel_drops: AtomicU64,
     /// Events dropped because they came from our own process.
     excluded_self: AtomicU64,
@@ -92,8 +92,9 @@ impl Counters {
 /// How events are handed to the decode side.
 #[derive(Debug, Clone)]
 pub struct EventStream {
-    /// Bounded channel capacity; when full, events are dropped and counted.
-    pub capacity: usize,
+    /// Byte budget of the queue (sum of the copied events in flight); beyond it events are
+    /// dropped and counted, never blocking the callback.
+    pub budget_bytes: usize,
     /// Only events of these providers are copied into the channel (all are still counted).
     pub forward: Vec<GUID>,
     /// Events whose header PID equals this are dropped (self-exclusion); 0 disables.
@@ -101,13 +102,13 @@ pub struct EventStream {
 }
 
 pub(crate) struct Sink {
-    pub(crate) tx: Sender<OwnedEvent>,
+    pub(crate) tx: EventSender,
     forward: Vec<GUID>,
     exclude_pid: u32,
 }
 
 impl Sink {
-    pub(crate) fn new(tx: Sender<OwnedEvent>, cfg: &EventStream) -> Self {
+    pub(crate) fn new(tx: EventSender, cfg: &EventStream) -> Self {
         Self {
             tx,
             forward: cfg.forward.clone(),
@@ -142,7 +143,9 @@ impl Shared {
         }
         let slot = match sink.tx.try_send(OwnedEvent::from_record(rec)) {
             Ok(()) => &self.counters.forwarded,
-            Err(_) => &self.counters.channel_drops,
+            Err(SendFailure::OverBudget | SendFailure::Disconnected) => {
+                &self.counters.channel_drops
+            }
         };
         slot.fetch_add(1, Ordering::Relaxed);
     }

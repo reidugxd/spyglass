@@ -10,18 +10,22 @@ use etw_core::session::{SessionConfig, stop_session_by_name};
 use etw_core::trace::LiveTrace;
 use etw_core::winutil::{DosDevices, snapshot_processes};
 use etw_core::{GUID, console, elevation};
-use output::{Format, StdoutSink};
+use output::{Format, StdoutSink, Style};
+use std::fs::File;
 use std::io::IsTerminal;
+use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-use tracer_engine::filter::ProcFilter;
+use tracer_engine::filter::{PathFilter, ProcFilter};
 use tracer_engine::model::Kind;
-use tracer_engine::pipeline::{Worker, WorkerConfig, WorkerStats, run};
+use tracer_engine::pipeline::{Sink, Worker, WorkerConfig, WorkerStats, run};
 use tracer_engine::state::State;
 
 const SESSION_NAME: &str = "Spyglass-Trace";
-/// Bounded channel between the ETW callback and the decode thread.
-const CHANNEL_CAPACITY: usize = 65_536;
+/// Default queue budget in MB (see `etw_core::queue`).
+const DEFAULT_QUEUE_MB: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum OpKind {
@@ -32,6 +36,18 @@ enum OpKind {
     Reg,
 }
 
+/// 1..=4096 MB: 0 would drop every event and a huge budget defeats the point of a budget.
+fn parse_queue_mb(s: &str) -> Result<usize, String> {
+    let mb: usize = s
+        .parse()
+        .map_err(|_| format!("'{s}' is not a number of MB"))?;
+    if (1..=4096).contains(&mb) {
+        Ok(mb)
+    } else {
+        Err("the queue budget must be between 1 and 4096 MB".into())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum FileFilter {
     Full,
@@ -39,13 +55,22 @@ enum FileFilter {
     None,
 }
 
-/// Spyglass: a driverless ETW system tracer for Windows (M1: processes and images).
+/// Spyglass: a driverless ETW system tracer for Windows: processes, images, files and registry.
 #[derive(Parser, Debug)]
 #[command(version, about)]
 struct Cli {
     /// Only this process (name, case-insensitive, or PID). Repeatable.
     #[arg(short = 'p', long = "proc", value_name = "NAME|PID")]
     procs: Vec<String>,
+
+    /// Also include the child processes (and their descendants) of the processes selected with -p.
+    #[arg(long)]
+    children: bool,
+
+    /// Only events whose path contains this text (case-insensitive); registry paths are the
+    /// normalized HKLM\\... / HKCU\\... ones.
+    #[arg(long, value_name = "SUBSTR")]
+    path: Option<String>,
 
     /// Which providers to trace; a provider is enabled in the ETW session only if its op is listed
     /// (Kernel-Process is always on: its Start events name the processes of file/registry events).
@@ -60,6 +85,15 @@ struct Cli {
     #[arg(long)]
     raw: bool,
 
+    /// Write JSONL to this file instead of standard output.
+    #[arg(long, value_name = "FILE")]
+    output: Option<PathBuf>,
+
+    /// Pretty output only: also show events that are hidden by default (successful OpenKey).
+    /// JSON output is always complete.
+    #[arg(long)]
+    all: bool,
+
     /// Stop automatically after this many seconds.
     #[arg(short, long, value_name = "SECS")]
     duration: Option<u64>,
@@ -68,8 +102,9 @@ struct Cli {
     #[arg(long)]
     stats: bool,
 
-    /// Measurement aid: capacity of the channel between the ETW callback and the decode thread.
-    #[arg(long, hide = true, default_value_t = CHANNEL_CAPACITY, value_name = "EVENTS")]
+    /// Measurement aid: byte budget of the queue between the ETW callback and the decode thread,
+    /// in MB of copied events in flight (beyond it events are dropped and counted).
+    #[arg(long, hide = true, default_value_t = DEFAULT_QUEUE_MB, value_name = "MB", value_parser = parse_queue_mb)]
     channel_capacity: usize,
 
     /// Hidden: decode registry value data. The kernel supplies no value data on this Windows build,
@@ -176,10 +211,20 @@ fn run_cli() -> Result<ExitCode> {
     // Every enabled provider is forwarded to the decode thread.
     let forward: Vec<GUID> = providers.iter().map(|p| p.guid).collect();
 
+    // Open the output file BEFORE the session starts so a bad path fails fast (exit 1) and no
+    // session has to be torn down for it.
+    let out_file = match &cli.output {
+        Some(path) => Some(
+            File::create(path)
+                .with_context(|| format!("cannot create the output file {}", path.display()))?,
+        ),
+        None => None,
+    };
+
     let _cleanup = CleanupGuard; // declared before `trace` so it drops after it
     let cfg = SessionConfig::new(SESSION_NAME);
     let stream = EventStream {
-        capacity: cli.channel_capacity,
+        budget_bytes: cli.channel_capacity.saturating_mul(1024 * 1024),
         forward,
         exclude_pid: std::process::id(),
     };
@@ -204,10 +249,20 @@ fn run_cli() -> Result<ExitCode> {
         .processes
         .seed(snapshot_processes().context("process snapshot")?);
 
-    let format = if cli.json || !std::io::stdout().is_terminal() {
+    let stdout_is_tty = std::io::stdout().is_terminal();
+    let format = if cli.json || cli.output.is_some() || !stdout_is_tty {
         Format::Json
     } else {
         Format::Pretty
+    };
+    let style = Style {
+        color: stdout_is_tty && cli.output.is_none(),
+        width: if stdout_is_tty && cli.output.is_none() {
+            terminal_size::terminal_size().map(|(w, _)| usize::from(w.0))
+        } else {
+            None
+        },
+        all: cli.all,
     };
     let mut kinds = Vec::new();
     for (op, kind) in [
@@ -223,16 +278,22 @@ fn run_cli() -> Result<ExitCode> {
     let worker_cfg = WorkerConfig {
         raw: cli.raw,
         filter: ProcFilter::new(&cli.procs),
+        children: cli.children,
+        path: PathFilter::new(cli.path.as_deref()),
         kinds,
     };
     let raw = cli.raw;
     let decode = std::thread::Builder::new()
         .name("spyglass-decode".into())
-        .spawn(move || -> WorkerStats {
+        .spawn(move || -> (WorkerStats, u64, bool) {
             let mut worker = Worker::new(worker_cfg, state);
-            let mut sink = StdoutSink::stdout(format, raw);
-            run(&rx, &mut worker, &mut sink);
-            worker.stats
+            let (mut sink, hidden, failed) = make_sink(out_file, format, style, raw);
+            run(&rx, &mut worker, sink.as_mut());
+            (
+                worker.stats,
+                hidden.load(Ordering::Relaxed),
+                failed.load(Ordering::Relaxed),
+            )
         })
         .context("spawning the decode thread")?;
 
@@ -252,21 +313,47 @@ fn run_cli() -> Result<ExitCode> {
     // Stop the session, then let the decode thread drain what is already queued: the channel
     // disconnects when the consumer releases the callback context.
     let report = trace.shutdown()?;
-    let worker_stats = decode
+    let (worker_stats, hidden, output_failed) = decode
         .join()
         .map_err(|_| anyhow::anyhow!("the decode thread panicked"))?;
     let elapsed = started.elapsed().as_secs_f64();
 
     if cli.stats {
-        print_stats(&report.counts, report.etw, &worker_stats, elapsed);
+        print_stats(&report.counts, report.etw, &worker_stats, hidden, elapsed);
+    }
+    if output_failed {
+        // The error itself was printed when it happened; the data written is incomplete.
+        return Ok(ExitCode::from(1));
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The output sink (stdout or the `--output` file) and the counter of events it hid.
+fn make_sink(
+    file: Option<File>,
+    format: Format,
+    style: Style,
+    raw: bool,
+) -> (Box<dyn Sink>, Arc<AtomicU64>, Arc<AtomicBool>) {
+    match file {
+        Some(f) => {
+            let s = StdoutSink::new(f, Format::Json, Style::default(), raw);
+            let (hidden, failed) = (s.hidden_counter(), s.failed_flag());
+            (Box::new(s), hidden, failed)
+        }
+        None => {
+            let s = StdoutSink::stdout(format, style, raw);
+            let (hidden, failed) = (s.hidden_counter(), s.failed_flag());
+            (Box::new(s), hidden, failed)
+        }
+    }
 }
 
 fn print_stats(
     c: &etw_core::consumer::CounterSnapshot,
     etw: Option<etw_core::session::EtwStats>,
     w: &WorkerStats,
+    hidden: u64,
     elapsed: f64,
 ) {
     let total = c.total();
@@ -288,18 +375,25 @@ fn print_stats(
         None => eprintln!("ETW lost: n/a (session was already stopped)"),
     }
     eprintln!(
-        "channel: forwarded={} dropped={} self-excluded={} peak_queue={}",
-        c.forwarded, c.channel_drops, c.excluded_self, w.peak_queue
+        "channel: forwarded={} dropped={} self-excluded={} peak_queue={} peak_queue_mb={:.1}",
+        c.forwarded,
+        c.channel_drops,
+        c.excluded_self,
+        w.peak_queue,
+        w.peak_queue_bytes as f64 / (1024.0 * 1024.0)
     );
     eprintln!(
-        "decode: received={} decoded={} no_schema={} errors={} undecoded_trailing={} emitted={} filtered_out={} busy={:.2}s ({:.2} us/event)",
+        "decode: received={} skipped_prefilter={} fast_closes={} decoded={} no_schema={} errors={} undecoded_trailing={} emitted={} filtered_out={} hidden_by_default={} busy={:.2}s ({:.2} us/event)",
         w.received,
+        w.skipped_prefilter,
+        w.fast_closes,
         w.decoded,
         w.no_schema,
         w.decode_errors,
         w.trailing_bytes_events,
         w.emitted,
         w.filtered_out,
+        hidden,
         w.busy_ns as f64 / 1e9,
         w.busy_us_per_event()
     );
@@ -333,6 +427,13 @@ fn print_stats(
     );
     for (k, n) in &w.failures_by_event {
         eprintln!("  decode failure: {k} x{n}");
+    }
+    if let Some((now, peak)) = etw_core::winutil::working_set_bytes() {
+        eprintln!(
+            "memory: working_set={:.1} MB peak_working_set={:.1} MB (this process, at exit)",
+            now as f64 / (1024.0 * 1024.0),
+            peak as f64 / (1024.0 * 1024.0)
+        );
     }
     eprintln!(
         "callback panics caught: {}",
@@ -440,6 +541,58 @@ mod tests {
         assert_eq!(cli.ops, [OpKind::Proc, OpKind::Image]);
         assert!(cli.json && cli.raw);
         assert_eq!(cli.duration, Some(5));
+    }
+
+    #[test]
+    fn queue_budget_is_range_checked() {
+        assert!(Cli::try_parse_from(["spyglass", "--channel-capacity", "0"]).is_err());
+        assert!(Cli::try_parse_from(["spyglass", "--channel-capacity", "4097"]).is_err());
+        assert!(Cli::try_parse_from(["spyglass", "--channel-capacity", "abc"]).is_err());
+        assert_eq!(
+            Cli::parse_from(["spyglass", "--channel-capacity", "1"]).channel_capacity,
+            1
+        );
+        assert_eq!(
+            Cli::parse_from(["spyglass", "--channel-capacity", "4096"]).channel_capacity,
+            4096
+        );
+    }
+
+    #[test]
+    fn m4_flags_parse() {
+        let cli = Cli::parse_from([
+            "spyglass",
+            "-p",
+            "cmd.exe",
+            "--children",
+            "--path",
+            "Discord",
+            "--output",
+            "out.jsonl",
+            "--all",
+        ]);
+        assert!(cli.children && cli.all);
+        assert_eq!(cli.path.as_deref(), Some("Discord"));
+        assert_eq!(
+            cli.output.as_deref(),
+            Some(std::path::Path::new("out.jsonl"))
+        );
+        let d = Cli::parse_from(["spyglass"]);
+        assert!(!d.children && !d.all && d.path.is_none() && d.output.is_none());
+        assert_eq!(d.channel_capacity, DEFAULT_QUEUE_MB);
+    }
+
+    #[test]
+    fn channel_capacity_is_in_megabytes_and_hidden() {
+        use clap::CommandFactory;
+        let cli = Cli::parse_from(["spyglass", "--channel-capacity", "128"]);
+        assert_eq!(cli.channel_capacity, 128);
+        let cmd = Cli::command();
+        let arg = cmd
+            .get_arguments()
+            .find(|a| a.get_id() == "channel_capacity")
+            .unwrap();
+        assert!(arg.is_hide_set());
     }
 
     #[test]

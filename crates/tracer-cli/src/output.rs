@@ -1,9 +1,15 @@
-//! Output sinks: JSONL (one event per line, header line first) or a plain aligned line.
+//! Output sinks: JSONL (one event per line, header line first) or an aligned, colored line.
+//!
+//! JSON is always complete. Pretty mode hides successful `OpenKey` events unless `--all` is
+//! given: they are the bulk of registry traffic and rarely interesting on screen.
 
+use anstyle::{AnsiColor, Style as Ansi};
 use etw_core::console;
 use etw_core::time::filetime_to_rfc3339;
 use std::io::{self, BufWriter, Write};
-use tracer_engine::model::{Event, SCHEMA_VERSION};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use tracer_engine::model::{Event, Kind, Op, SCHEMA_VERSION};
 use tracer_engine::pipeline::{Output, Sink};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,24 +18,43 @@ pub enum Format {
     Pretty,
 }
 
+/// How pretty lines are rendered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Style {
+    /// Emit ANSI escapes (the writer, an `anstream::AutoStream`, strips them when not wanted).
+    pub color: bool,
+    /// Terminal width in characters; paths are shortened in the middle to fit. `None` = no limit.
+    pub width: Option<usize>,
+    /// Show events that are hidden by default (successful `OpenKey`).
+    pub all: bool,
+}
+
 pub struct StdoutSink<W: Write> {
     out: BufWriter<W>,
     format: Format,
+    style: Style,
     broken: bool,
+    hidden: Arc<AtomicU64>,
+    /// Set when writing failed for a reason other than a closed pipe (disk full, ...).
+    failed: Arc<AtomicBool>,
 }
 
-impl StdoutSink<io::Stdout> {
-    pub fn stdout(format: Format, raw: bool) -> Self {
-        Self::new(io::stdout(), format, raw)
+impl StdoutSink<anstream::AutoStream<io::Stdout>> {
+    /// Standard output; colors follow the terminal (`NO_COLOR`, pipes and old consoles degrade).
+    pub fn stdout(format: Format, style: Style, raw: bool) -> Self {
+        Self::new(anstream::AutoStream::auto(io::stdout()), format, style, raw)
     }
 }
 
 impl<W: Write> StdoutSink<W> {
-    pub fn new(w: W, format: Format, raw: bool) -> Self {
+    pub fn new(w: W, format: Format, style: Style, raw: bool) -> Self {
         let mut s = Self {
             out: BufWriter::with_capacity(64 * 1024, w),
             format,
+            style,
             broken: false,
+            hidden: Arc::new(AtomicU64::new(0)),
+            failed: Arc::new(AtomicBool::new(false)),
         };
         if format == Format::Json && !raw {
             let header = format!(
@@ -41,29 +66,155 @@ impl<W: Write> StdoutSink<W> {
         s
     }
 
+    /// Number of events hidden from the pretty view (shared so the caller can read it afterwards).
+    pub fn hidden_counter(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.hidden)
+    }
+
+    /// Set when a write failed for a reason other than a closed pipe (the run must then fail).
+    pub fn failed_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.failed)
+    }
+
+    /// A closed pipe (`spyglass | head`, jq exited) is a normal way to stop; any other error
+    /// (disk full, ...) means data was lost and is reported once.
+    fn on_write_error(&mut self, e: &io::Error) {
+        self.broken = true;
+        if e.kind() != io::ErrorKind::BrokenPipe && !self.failed.swap(true, Ordering::Relaxed) {
+            eprintln!("spyglass: error: writing the output failed: {e}");
+        }
+        console::request_shutdown();
+    }
+
     fn write_bytes(&mut self, b: &[u8]) {
         if self.broken {
             return;
         }
-        if self.out.write_all(b).is_err() {
-            // Typically a closed pipe (`spyglass | head`): stop tracing instead of spinning.
-            self.broken = true;
-            console::request_shutdown();
+        if let Err(e) = self.out.write_all(b) {
+            self.on_write_error(&e);
         }
     }
 }
 
-pub fn pretty_line(e: &Event) -> String {
+// ---------------------------------------------------------------- pretty rendering
+
+const SUCCESS: &str = "0x00000000";
+
+/// `true` when the event carries no status or a successful one.
+pub fn succeeded(e: &Event) -> bool {
+    e.detail
+        .get("status")
+        .and_then(|s| s.as_str())
+        .is_none_or(|s| s == SUCCESS)
+}
+
+/// Successful `OpenKey`: hidden in pretty mode unless `--all`.
+pub fn hidden_by_default(e: &Event) -> bool {
+    e.kind == Kind::Registry && e.op == Op::OpenKey && succeeded(e)
+}
+
+/// Failure marker shown after the path, e.g. `OBJECT_NAME_NOT_FOUND` or `0xc0000123`.
+fn failure_label(e: &Event) -> Option<String> {
+    let status = e.detail.get("status")?;
+    match status.as_str() {
+        None => Some("no status".to_owned()), // null: a create that never got its OperationEnd
+        Some(SUCCESS) => None,
+        Some(code) => Some(
+            e.detail
+                .get("status_name")
+                .and_then(|n| n.as_str())
+                .unwrap_or(code)
+                .to_owned(),
+        ),
+    }
+}
+
+fn kind_color(k: Kind) -> AnsiColor {
+    match k {
+        Kind::Process => AnsiColor::Magenta,
+        Kind::Image => AnsiColor::Blue,
+        Kind::File => AnsiColor::Green,
+        Kind::Registry => AnsiColor::Yellow,
+        Kind::Network => AnsiColor::Cyan,
+    }
+}
+
+/// Shortens `s` to at most `max` characters by replacing the middle with an ellipsis, keeping
+/// the start (drive/root) and the end (file name).
+pub fn ellipsize_middle(s: &str, max: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= max {
+        return s.to_owned();
+    }
+    if max <= 1 {
+        return "…".chars().take(max).collect();
+    }
+    let keep = max - 1;
+    let tail = keep / 2;
+    let head = keep - tail;
+    let mut out: String = chars[..head].iter().collect();
+    out.push('…');
+    out.extend(&chars[chars.len() - tail..]);
+    out
+}
+
+/// One aligned line (no trailing newline). With `style.color` it contains ANSI escapes.
+pub fn pretty_line(e: &Event, style: &Style) -> String {
     let ts = filetime_to_rfc3339(e.ts);
     let time = ts.get(11..23).unwrap_or(&ts); // HH:MM:SS.mmm
-    format!(
-        "{time} {:>7} {:<22} {:<8} {:<6} {}",
-        e.pid,
-        e.process.as_deref().unwrap_or("?"),
-        e.kind.as_str(),
-        e.op.as_str(),
-        e.path.as_deref().unwrap_or("")
-    )
+    let proc = ellipsize_middle(e.process.as_deref().unwrap_or("?"), 22);
+    let kind = e.kind.as_str();
+    let op = e.op.as_str();
+    let fail = failure_label(e);
+    let path_text = match (&e.path, e.unresolved) {
+        (Some(p), _) => p.clone(),
+        (None, true) => e
+            .detail
+            .get("relative_name")
+            .and_then(|r| r.as_str())
+            .map_or_else(
+                || "(unresolved)".to_owned(),
+                |r| format!("(unresolved) …\\{r}"),
+            ),
+        (None, false) => String::new(),
+    };
+
+    let fixed = time.len() + 1 + 7 + 1 + 22 + 1 + 8 + 1 + 11 + 1;
+    let fail_len = fail.as_ref().map_or(0, |f| f.chars().count() + 1);
+    let path_shown = match style.width {
+        Some(w) => ellipsize_middle(&path_text, w.saturating_sub(fixed + fail_len + 1).max(8)),
+        None => path_text,
+    };
+
+    if !style.color {
+        let mut line = format!(
+            "{time} {:>7} {proc:<22} {kind:<8} {op:<11} {path_shown}",
+            e.pid
+        );
+        if let Some(f) = fail {
+            line.push(' ');
+            line.push_str(&f);
+        }
+        return line;
+    }
+    let dim = Ansi::new().dimmed();
+    let k = kind_color(e.kind).on_default();
+    let failed = fail.is_some();
+    let red = AnsiColor::Red.on_default().bold();
+    let op_style = if failed { red } else { Ansi::new().bold() };
+    let path_style = if e.unresolved && e.path.is_none() {
+        dim
+    } else {
+        Ansi::new()
+    };
+    let mut line = format!(
+        "{dim}{time}{dim:#} {:>7} {proc:<22} {k}{kind:<8}{k:#} {op_style}{op:<11}{op_style:#} {path_style}{path_shown}{path_style:#}",
+        e.pid
+    );
+    if let Some(f) = fail {
+        line.push_str(&format!(" {red}{f}{red:#}"));
+    }
+    line
 }
 
 impl<W: Write> Sink for StdoutSink<W> {
@@ -78,95 +229,26 @@ impl<W: Write> Sink for StdoutSink<W> {
                     return;
                 }
             },
-            (Output::Event(e), Format::Pretty) => pretty_line(&e),
+            (Output::Event(e), Format::Pretty) => {
+                if !self.style.all && hidden_by_default(&e) {
+                    self.hidden.fetch_add(1, Ordering::Relaxed);
+                    return;
+                }
+                pretty_line(&e, &self.style)
+            }
         };
         line.push('\n');
         self.write_bytes(line.as_bytes());
     }
 
     fn idle(&mut self) {
-        if !self.broken && self.out.flush().is_err() {
-            self.broken = true;
-            console::request_shutdown();
+        if !self.broken
+            && let Err(e) = self.out.flush()
+        {
+            self.on_write_error(&e);
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::{Map, Value};
-    use tracer_engine::model::{Kind, Op};
-
-    fn ev() -> Event {
-        Event {
-            ts: 116_444_736_000_000_000 + 3_723_456_000, // 00:06:12.3456
-            pid: 42,
-            tid: 1,
-            process: Some("notepad.exe".into()),
-            kind: Kind::Process,
-            op: Op::Start,
-            path: Some(r"C:\Windows\notepad.exe".into()),
-            detail: Map::new(),
-            unresolved: false,
-        }
-    }
-
-    #[test]
-    fn json_output_has_a_header_then_one_valid_object_per_line() {
-        let mut buf = Vec::new();
-        {
-            let mut s = StdoutSink::new(&mut buf, Format::Json, false);
-            s.emit(Output::Event(ev()));
-            s.emit(Output::Event(ev()));
-            s.idle();
-        }
-        let text = String::from_utf8(buf).unwrap();
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 3);
-        let header: Value = serde_json::from_str(lines[0]).unwrap();
-        assert_eq!(header["schema_version"], 1);
-        for l in &lines[1..] {
-            let v: Value = serde_json::from_str(l).unwrap();
-            assert_eq!(v["proc"], "notepad.exe");
-            assert_eq!(v["kind"], "process");
-        }
-    }
-
-    #[test]
-    fn pretty_line_is_aligned_and_has_the_time_of_day() {
-        let l = pretty_line(&ev());
-        assert!(l.starts_with("00:06:12.345 "), "{l}");
-        assert!(
-            l.contains("notepad.exe")
-                && l.contains("process")
-                && l.ends_with(r"C:\Windows\notepad.exe")
-        );
-    }
-
-    #[test]
-    fn missing_proc_and_path_do_not_panic() {
-        let mut e = ev();
-        e.process = None;
-        e.path = None;
-        assert!(pretty_line(&e).contains(" ? "));
-    }
-
-    #[test]
-    fn a_broken_pipe_requests_shutdown_instead_of_panicking() {
-        struct Closed;
-        impl Write for Closed {
-            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-                Err(io::ErrorKind::BrokenPipe.into())
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Err(io::ErrorKind::BrokenPipe.into())
-            }
-        }
-        let mut s = StdoutSink::new(Closed, Format::Pretty, false);
-        s.emit(Output::Event(ev()));
-        s.idle();
-        assert!(s.broken);
-        assert!(console::shutdown_requested());
-    }
-}
+mod tests;

@@ -10,6 +10,7 @@ pub mod consumer;
 pub mod elevation;
 pub mod error;
 pub mod provider;
+pub mod queue;
 pub mod record;
 pub mod session;
 pub mod tdh;
