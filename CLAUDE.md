@@ -175,7 +175,9 @@ spyglass/
 │   │              decode_ceiling (#[ignore], synthetic release ceiling)
 │   │              live_admin live_files live_registry (#[ignore], admin)
 │   ├── tracer-cli/            # binary `spyglass` (main.rs, output.rs)
-│   └── tracer-tui/            # (Milestone 6) not created yet
+│   ├── tracer-view/           # (Milestone 6) shared view layer, no drawing: event store, filters, aggregates, styling data
+│   ├── tracer-tui/            # (Milestone 6) ratatui renderer over tracer-view; not created yet
+│   └── tracer-gui/            # (Milestone 7) desktop window, binary `spyglass-gui`; not created yet
 └── .github/workflows/ci.yml   # windows-latest: fmt, clippy, test
 ```
 
@@ -437,10 +439,66 @@ logs, what was not measured), README with the Procmon comparison (qualitative: P
 demo-GIF placeholder (OBS or ScreenToGif), `--stats` startup stages, synthetic decode ceiling (442k/390k events/s release), CI release
 build step. Findings and open items: section 0. RAM is reported as two numbers and the 15 MB target was NOT tuned to fit.
 
-**M6 - Live TUI ("the reel view"): NEXT.** Build a ratatui live stream with color per kind, a "top processes / top paths"
-side panel, events/sec sparkline, pause/scroll, an inline filter box, and keyboard-first controls. It must stay
-smooth at more than 10k events/sec. Render at a fixed rate (e.g. 30 fps) from a bounded buffer, and never render
-once per event.
+**M6 - Live TUI ("the reel view"): NEXT.** Two crates. Everything that is not drawing code goes into a new crate,
+`crates/tracer-view`, shared with the desktop GUI (M7):
+- a bounded event store (byte budget, like the queue);
+- live filters (process, ops, path substring, failures only);
+- aggregates (top processes, top paths, events/s history);
+- pause/scroll state;
+- the color/kind/status styling decisions as data.
+
+`crates/tracer-tui` (this milestone) is a thin ratatui renderer over it: a live stream with color per kind, a "top
+processes / top paths" side panel, events/sec sparkline, pause/scroll, an inline filter box, and keyboard-first
+controls. It must stay smooth at more than 10k events/sec. `tracer-tui` and `tracer-gui` (M7) both render at a fixed
+rate (about 30 fps) from snapshots of `tracer-view` and never redraw once per event.
+
+**M7 - Desktop GUI (`crates/tracer-gui`, binary `spyglass-gui`): after M6.** A normal Windows window for people who
+do not use terminals: same engine, same honesty rules, a thin renderer over `tracer-view`; it should look good in
+screen recordings (dark theme, clear colors).
+
+*Step 0: framework spike, decided by numbers, not by opinion.*
+- Build two throwaway prototypes, egui (eframe, glow backend) and slint. Each one is a virtualized table with
+  1,000,000 synthetic rows plus a live feed at 10k events/s.
+- Measure: idle RAM, RAM while streaming, CPU, cold start, release binary size, scroll smoothness.
+- Check the licenses: Slint's royalty-free license has attribution terms, so state exactly what we would have to do.
+  egui is MIT/Apache.
+- Report a table, recommend one, and STOP for the owner's choice.
+- Set the GUI's RAM target from the measured baseline, separately from the CLI's <15 MB target. Never tune a target
+  to fit a result.
+
+*MVP features.*
+1. Live virtualized event table: time, process (pid), kind, op, path, result, detail. Same colors as pretty mode;
+   failures in red, unresolved dimmed.
+2. Filter bar: process name/PID (+ children), op checkboxes (proc/image/file/reg), path contains, "failures only",
+   "show successful OpenKey" (off by default).
+3. Start/Stop capture, Pause (keeps capturing, freezes the view), Clear.
+4. Process picker: list of running processes (name, pid, path) to pick a target.
+5. Details panel: the selected event as pretty JSON, with copy.
+6. Side panel: top processes, top paths, events/s sparkline, drops/ETW lost, RAM.
+7. Export the current filtered view or the full capture to JSONL (same schema as the CLI).
+8. Status bar: session state, elevation, event counts, queue usage.
+
+*Windows specifics and pitfalls.*
+- Elevation: embed an application manifest with `requireAdministrator`, so it gets a UAC prompt on launch. Use the
+  manifest crate or approach that is current (check it, do not guess). If not elevated, show a clear message with a
+  "Restart as administrator" button instead of crashing.
+- "Launch a program and trace it" is NOT in the MVP: an elevated GUI would start the child elevated, which changes its
+  behaviour and is a security issue. It is in the backlog, to be launched non-elevated (e.g. via the shell's token)
+  only if that can be done cleanly.
+- Session lifecycle: closing the window, a crash or a panic must stop the ETW session, exactly like the CLI (same
+  guards, panic hook, `logman query -ets` check in the acceptance).
+- The UI thread never touches ETW or decoding; it only reads `tracer-view` snapshots.
+
+*Acceptance (done when):*
+- Tracing notepad.exe in the GUI shows its file and registry operations live, with the correct paths and statuses.
+- 10 minutes at a normal desktop load: flat memory once warm, no UI stalls, 0 drops.
+- At 50k events/s, scrolling and filtering stay responsive.
+- Export matches the CLI's JSONL schema.
+- No leaked session after close, kill-from-taskbar or a debug panic.
+- RAM and CPU are measured and reported in `docs/BENCHMARKS.md`.
+
+*Backlog after M7:* launch-and-trace (non-elevated), saved filter presets, open a saved JSONL in the GUI, a
+Kernel-Network column, an installer (winget/MSI).
 
 **Post-MVP backlog (priority order):**
 1. **Registry key rundown** (top priority): name keys that were opened before the trace started, so opens
@@ -451,7 +509,7 @@ once per event.
 4. Kernel-Network.
 5. Filter expression language.
 6. Stack traces via `ENABLE_TRACE_PARAMETERS` + stack extended data.
-7. Parquet sink; GUI (slint/egui); reusing `etw-core` for the DPC/ISR latency analyzer.
+7. Parquet sink; reusing `etw-core` for the DPC/ISR latency analyzer. (The GUI is milestone M7.)
 
 ## 8. Skills to use (if the `rust-cli-skills` plugin is available)
 
