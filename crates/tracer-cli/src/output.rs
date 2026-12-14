@@ -5,7 +5,7 @@
 
 use anstyle::{AnsiColor, Style as Ansi};
 use etw_core::console;
-use etw_core::time::filetime_to_rfc3339;
+use etw_core::time::filetime_to_local_hms;
 use std::io::{self, BufWriter, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -160,8 +160,7 @@ pub fn ellipsize_middle(s: &str, max: usize) -> String {
 
 /// One aligned line (no trailing newline). With `style.color` it contains ANSI escapes.
 pub fn pretty_line(e: &Event, style: &Style) -> String {
-    let ts = filetime_to_rfc3339(e.ts);
-    let time = ts.get(11..23).unwrap_or(&ts); // HH:MM:SS.mmm
+    let time = &filetime_to_local_hms(e.ts); // HH:MM:SS.mmm, local time (JSON stays UTC)
     let proc = ellipsize_middle(e.process.as_deref().unwrap_or("?"), 22);
     let kind = e.kind.as_str();
     let op = e.op.as_str();

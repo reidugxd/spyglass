@@ -102,20 +102,9 @@ pub fn ellipsize_middle(s: &str, max: usize) -> String {
     out
 }
 
-/// `HH:MM:SS.mmm` (UTC, like the JSON `ts`) from FILETIME ticks.
+/// `HH:MM:SS.mmm` in the local time zone (the JSON `ts` stays UTC) from FILETIME ticks.
 pub fn time_of_day(filetime: i64) -> String {
-    const TICKS_PER_SEC: i64 = 10_000_000;
-    const UNIX_EPOCH_SECS: i64 = 11_644_473_600;
-    let unix = filetime.div_euclid(TICKS_PER_SEC) - UNIX_EPOCH_SECS;
-    let ms = filetime.rem_euclid(TICKS_PER_SEC) / 10_000;
-    let day = unix.rem_euclid(86_400);
-    format!(
-        "{:02}:{:02}:{:02}.{:03}",
-        day / 3600,
-        (day / 60) % 60,
-        day % 60,
-        ms
-    )
+    etw_core::time::filetime_to_local_hms(filetime)
 }
 
 #[cfg(test)]
@@ -182,9 +171,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn time_of_day_is_utc_with_milliseconds() {
+    fn time_of_day_is_local_with_milliseconds() {
         // 1970-01-01T01:02:03.456Z
         let ft = 116_444_736_000_000_000 + (3600 + 120 + 3) * 10_000_000 + 456 * 10_000;
-        assert_eq!(time_of_day(ft), "01:02:03.456");
+        let t = time_of_day(ft);
+        assert_eq!(t.len(), 12, "{t}");
+        assert!(t.ends_with(":03.456") || t.contains(":03.456"), "{t}");
     }
 }

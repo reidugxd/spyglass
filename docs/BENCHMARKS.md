@@ -11,8 +11,8 @@
 
 **M6 (TUI), `spyglass --tui`:** done and unit-tested (view layer 4M events/s, snapshot 5 us; frames rendered to a test buffer), **never run on a real console by me** (no TTY here): please try it, `cargo run -p tracer-tui --example preview` shows a frame as text.
 Visual defaults (all in `crates/tracer-tui/src/theme.rs`, one constant each): 30 fps; side panel 40 columns, hidden below 110 terminal columns (Tab toggles); colors process magenta / image blue / file green / registry yellow, failures red + bold status name, unresolved paths dim italic;
-columns time 12 (UTC `HH:MM:SS.mmm`), `process:pid` 20, kind 5, op 11, then the path shortened in the middle; sparkline panel 6 rows, top-10 lists; event store 32 MB (`--tui-store`); successful OpenKey hidden until `o`; scroll step 1 row; help on `?`.
-Choices to confirm: UTC times (not local), `q`/Ctrl+C to quit but Esc does not, filter applies while typing.
+columns time 12 (local `HH:MM:SS.mmm`; JSON `ts` stays UTC), `process:pid` 20, kind 5, op 11, then the path shortened in the middle; sparkline panel 6 rows, top-10 lists; event store 32 MB (`--tui-store`); successful OpenKey hidden until `o`; scroll step 1 row; help on `?`.
+Choices (owner approved 2026-12-14; times now local): `q`/Ctrl+C to quit but Esc does not, filter applies while typing.
 
 **M7 Step 0 (no pick made):** 1M rows + 10k events/s, interleaved 2 reps, live mode: **egui** 99 MB RAM, 9.5 % CPU (29 fps), 250 ms first frame, 5.6 MB binary, MIT/Apache; **slint** 119 MB, 22 % CPU (60 fps, not equalized), 300 ms, 12.0 MB binary, needs the AboutSlint widget in an About dialog or a "Made with Slint" badge on the download page (Royalty-free 2.0; GPL otherwise). Both scroll smoothly (no frame over 4 ms / 18.2 ms). Full table and caveats: section 13.
 

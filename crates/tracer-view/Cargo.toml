@@ -7,5 +7,6 @@ license.workspace = true
 description = "Shared view layer for the Spyglass front ends: event store, live filters, aggregates, scroll/pause state and styling data. No drawing."
 
 [dependencies]
+etw-core = { path = "../etw-core" }
 tracer-engine = { path = "../tracer-engine" }
 serde_json.workspace = true

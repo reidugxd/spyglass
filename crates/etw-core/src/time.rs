@@ -1,4 +1,9 @@
-//! FILETIME (100 ns ticks since 1601-01-01 UTC) to RFC 3339 with microseconds.
+//! FILETIME (100 ns ticks since 1601-01-01 UTC) to RFC 3339 with microseconds, and to local time of day.
+
+use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+use windows::Win32::System::Time::{
+    FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime,
+};
 
 const FILETIME_UNIX_EPOCH: i64 = 116_444_736_000_000_000;
 const TICKS_PER_SEC: i64 = 10_000_000;
@@ -26,6 +31,52 @@ pub fn filetime_to_rfc3339(filetime: i64) -> String {
     let sod = secs.rem_euclid(86_400);
     format!(
         "{y:04}-{mo:02}-{d:02}T{:02}:{:02}:{:02}.{micros:06}Z",
+        sod / 3600,
+        (sod % 3600) / 60,
+        sod % 60
+    )
+}
+
+fn ticks_to_filetime(t: i64) -> FILETIME {
+    let t = t.max(0) as u64;
+    FILETIME {
+        dwLowDateTime: t as u32,
+        dwHighDateTime: (t >> 32) as u32,
+    }
+}
+
+/// Offset of the local time zone from UTC, in 100 ns ticks, at the instant `filetime` (daylight saving
+/// time included). 0 if the conversion fails (the caller then shows UTC).
+pub fn local_offset_ticks(filetime: i64) -> i64 {
+    let ft = ticks_to_filetime(filetime);
+    let mut utc = SYSTEMTIME::default();
+    let mut local = SYSTEMTIME::default();
+    let mut local_ft = FILETIME::default();
+    // SAFETY: every pointer refers to a live local of the right type; a `None` time zone means the
+    // current one; the calls only read `ft`/`utc` and write `utc`/`local`/`local_ft`.
+    let ok = unsafe {
+        FileTimeToSystemTime(&ft, &mut utc).is_ok()
+            && SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).is_ok()
+            && SystemTimeToFileTime(&local, &mut local_ft).is_ok()
+    };
+    if !ok {
+        return 0;
+    }
+    let local_ticks =
+        (i64::from(local_ft.dwHighDateTime) << 32) | i64::from(local_ft.dwLowDateTime);
+    // Both sides are truncated to whole milliseconds, so compare the whole-second parts.
+    let utc_ticks = filetime - filetime.rem_euclid(TICKS_PER_SEC);
+    local_ticks - local_ticks.rem_euclid(TICKS_PER_SEC) - utc_ticks
+}
+
+/// `HH:MM:SS.mmm` in the local time zone (for pretty mode and the TUI; JSON stays UTC).
+pub fn filetime_to_local_hms(filetime: i64) -> String {
+    let shifted = filetime.saturating_add(local_offset_ticks(filetime));
+    let secs = shifted.div_euclid(TICKS_PER_SEC);
+    let ms = shifted.rem_euclid(TICKS_PER_SEC) / 10_000;
+    let sod = secs.rem_euclid(86_400);
+    format!(
+        "{:02}:{:02}:{:02}.{ms:03}",
         sod / 3600,
         (sod % 3600) / 60,
         sod % 60
@@ -70,5 +121,16 @@ mod tests {
     #[test]
     fn filetime_zero_is_1601() {
         assert_eq!(filetime_to_rfc3339(0), "1601-01-01T00:00:00.000000Z");
+    }
+
+    #[test]
+    fn local_time_is_utc_plus_a_whole_number_of_quarter_hours() {
+        let ft = FILETIME_UNIX_EPOCH + (1_797_120_000 + 3723) * TICKS_PER_SEC;
+        let off = local_offset_ticks(ft);
+        assert_eq!(off % (900 * TICKS_PER_SEC), 0, "offset {off}");
+        assert!(off.abs() <= 14 * 3600 * TICKS_PER_SEC);
+        let local = filetime_to_local_hms(ft);
+        assert_eq!(local.len(), 12, "{local}");
+        assert_eq!(&local[8..], ".000");
     }
 }

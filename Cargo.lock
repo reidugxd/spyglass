@@ -1703,6 +1703,7 @@ dependencies = [
 name = "tracer-view"
 version = "0.1.0"
 dependencies = [
+ "etw-core",
  "serde_json",
  "tracer-engine",
 ]
