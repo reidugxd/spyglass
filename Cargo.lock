@@ -3099,6 +3099,7 @@ dependencies = [
  "tracer-capture",
  "tracer-engine",
  "tracer-view",
+ "windows",
 ]
 
 [[package]]

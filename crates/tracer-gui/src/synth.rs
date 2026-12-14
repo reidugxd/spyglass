@@ -40,20 +40,17 @@ const KEYS: [&str; 6] = [
     r"HKCU\Software\Valve\Steam",
 ];
 
+/// Indices into the process table used by the demo.
+pub const DISCORD: usize = 3;
+pub const STEAM: usize = 12;
+
 pub struct Gen {
     state: u64,
-    ts: i64,
 }
 
 impl Gen {
     pub fn new(seed: u64) -> Self {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| (d.as_nanos() / 100) as i64);
-        Gen {
-            state: seed | 1,
-            ts: now + 116_444_736_000_000_000,
-        }
+        Gen { state: seed | 1 }
     }
 
     fn next(&mut self) -> u64 {
@@ -70,9 +67,29 @@ impl Gen {
         ((u * u * u) * n as f64) as u64
     }
 
-    pub fn event(&mut self) -> Event {
-        self.ts += 5 + (self.next() % 400) as i64;
-        let (proc, pid) = PROCS[self.skewed(PROCS.len() as u64) as usize];
+    /// An event at `ts` (FILETIME) by process number `p` of the table.
+    pub fn event_at(&mut self, ts: i64, p: usize) -> Event {
+        self.event_for(ts, p)
+    }
+
+    /// An event at `ts` by a process chosen with the same skew as [`Gen::event`].
+    pub fn next_event_at(&mut self, ts: i64) -> Event {
+        let p = self.skewed(PROCS.len() as u64) as usize;
+        self.event_for(ts, p)
+    }
+
+    /// A process other than the two demo targets.
+    pub fn other_process(&mut self) -> usize {
+        loop {
+            let p = (self.next() % PROCS.len() as u64) as usize;
+            if p != DISCORD && p != STEAM {
+                return p;
+            }
+        }
+    }
+
+    fn event_for(&mut self, ts: i64, p: usize) -> Event {
+        let (proc, pid) = PROCS[p % PROCS.len()];
         let r = self.next() % 100;
         let (kind, op, path) = if r < 44 {
             let op = [
@@ -138,7 +155,7 @@ impl Gen {
         }
         let unresolved = self.next().is_multiple_of(50);
         Event {
-            ts: self.ts,
+            ts,
             pid,
             tid: pid + 4,
             process: Some(proc.to_owned()),
@@ -158,9 +175,9 @@ mod tests {
     #[test]
     fn the_generator_is_deterministic_and_realistic() {
         let (mut a, mut b) = (Gen::new(7), Gen::new(7));
-        a.ts = 0;
-        b.ts = 0;
-        let (ea, eb): (Vec<_>, Vec<_>) = (0..2000).map(|_| (a.event(), b.event())).unzip();
+        let (ea, eb): (Vec<_>, Vec<_>) = (0..2000)
+            .map(|i| (a.next_event_at(i), b.next_event_at(i)))
+            .unzip();
         assert_eq!(ea, eb);
         let fails = ea
             .iter()

@@ -1,23 +1,39 @@
 //! Everything that is not drawing: the shared view state, the capture (real or synthetic) running on
-//! background threads, and the repaint policy. The UI thread only reads.
+//! background threads, the targets, filters, budget and export. The UI thread only reads and asks.
 //!
 //! Repaint policy: nothing repaints continuously. A frame is requested (1) by input, which egui
-//! handles itself, (2) when events reached the view state, at most once per 16.7 ms (60 fps cap, spaced
-//! from the START of the previous frame, whatever caused it), once per second while paused, and (3)
-//! when a background step finishes. No new events and no input means no frames at all.
+//! handles itself, (2) when events reached the view state, at most once per 16.7 ms (60 fps cap,
+//! spaced from the START of the previous frame, whatever caused it), once per second while paused,
+//! (3) when a background step finishes, and (4) by the window itself for the thermal strip's 250 ms
+//! steps and the recording timer while there is something to show.
 
 use crate::bench::Bench;
-use crate::synth::Gen;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use crate::synth::{DISCORD, Gen, STEAM};
+use etw_core::winutil::ProcessEntry;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tracer_capture::{Capture, CaptureConfig, Hooks};
-use tracer_view::{Shared, ViewConfig, ViewSink, ViewState, lock, shared};
+use tracer_engine::filter::ProcFilter;
+use tracer_engine::model::{Kind, SCHEMA_VERSION};
+use tracer_view::heat::LaneSpec;
+use tracer_view::{Shared, ViewConfig, ViewSink, ViewState, edit_filter_async, lock, shared};
 
 /// Smallest gap between the starts of two data-driven frames (60 fps).
 const FRAME_GAP: Duration = Duration::from_micros(16_667);
 /// While paused the view is frozen: only the status bar's counters move.
 const PAUSED_GAP: Duration = Duration::from_secs(1);
+/// FILETIME ticks per second.
+const TICKS_PER_SEC: i64 = 10_000_000;
+
+/// The current time as a FILETIME (100 ns ticks since 1601, UTC).
+pub fn now_filetime() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| (d.as_nanos() / 100) as i64)
+        + 116_444_736_000_000_000
+}
 
 pub struct Repainter {
     ctx: OnceLock<eframe::egui::Context>,
@@ -123,6 +139,8 @@ impl Notifier {
 pub struct Settings {
     pub store_bytes: usize,
     pub capture: CaptureConfig,
+    pub targets: Vec<String>,
+    pub demo: bool,
 }
 
 pub struct Engine {
@@ -130,11 +148,21 @@ pub struct Engine {
     pub repaint: Arc<Repainter>,
     pub bench: Option<Arc<Bench>>,
     pub elevated: bool,
+    pub demo: bool,
     pub phase: Mutex<Phase>,
     pub stats: Mutex<LiveStats>,
+    pub targets: Mutex<Vec<String>>,
+    /// Set while events are being recorded (real capture) or fed (synthetic).
+    pub recording_since: Mutex<Option<Instant>>,
+    pub store_mb: AtomicUsize,
+    /// A one-line result of the last export (or its error).
+    pub notice: Mutex<String>,
+    /// The running processes, loaded for the picker.
+    pub processes: Mutex<Option<Vec<ProcessEntry>>>,
+    user_query: Mutex<String>,
     notifier: Arc<Notifier>,
     capture: Mutex<Option<Capture<()>>>,
-    capture_cfg: CaptureConfig,
+    capture_cfg: Mutex<CaptureConfig>,
     stop_feed: Arc<AtomicBool>,
 }
 
@@ -145,7 +173,9 @@ impl Engine {
             ..ViewConfig::default()
         }));
         let repaint = Arc::new(Repainter::new());
-        Arc::new(Engine {
+        let mut capture = settings.capture;
+        capture.procs = ProcFilter::new(&settings.targets);
+        let engine = Arc::new(Engine {
             shared,
             notifier: Arc::new(Notifier {
                 repaint: Arc::clone(&repaint),
@@ -155,12 +185,21 @@ impl Engine {
             repaint,
             bench,
             elevated: etw_core::elevation::is_elevated().unwrap_or(false),
+            demo: settings.demo,
             phase: Mutex::new(Phase::Idle),
             stats: Mutex::new(LiveStats::default()),
+            targets: Mutex::new(settings.targets.clone()),
+            recording_since: Mutex::new(None),
+            store_mb: AtomicUsize::new(settings.store_bytes / (1024 * 1024)),
+            notice: Mutex::new(String::new()),
+            processes: Mutex::new(None),
+            user_query: Mutex::new(String::new()),
             capture: Mutex::new(None),
-            capture_cfg: settings.capture,
+            capture_cfg: Mutex::new(capture),
             stop_feed: Arc::new(AtomicBool::new(false)),
-        })
+        });
+        engine.apply_targets(&settings.targets);
+        engine
     }
 
     pub fn phase(&self) -> Phase {
@@ -174,6 +213,121 @@ impl Engine {
         self.repaint.request();
     }
 
+    fn set_recording(&self, on: bool) {
+        if let Ok(mut r) = self.recording_since.lock() {
+            *r = if on { r.or(Some(Instant::now())) } else { None };
+        }
+    }
+
+    pub fn recording_for(&self) -> Option<Duration> {
+        self.recording_since
+            .lock()
+            .ok()
+            .and_then(|r| r.map(|t| t.elapsed()))
+    }
+
+    // ---- targets, filters, budget --------------------------------------------------------
+
+    fn full_query(&self) -> String {
+        let mut q: Vec<String> = self
+            .targets
+            .lock()
+            .map(|t| t.iter().map(|t| format!("p:{t}")).collect())
+            .unwrap_or_default();
+        if let Ok(u) = self.user_query.lock() {
+            q.push(u.clone());
+        }
+        q.join(" ")
+    }
+
+    fn refilter(&self) {
+        let q = self.full_query();
+        let repaint = Arc::clone(&self.repaint);
+        edit_filter_async(&self.shared, |f| f.set_query(&q), move || repaint.request());
+    }
+
+    /// Sets the lanes of the thermal strip and the view filter for `targets`.
+    fn apply_targets(&self, targets: &[String]) {
+        let lanes: Vec<LaneSpec> = if targets.is_empty() {
+            vec![LaneSpec::all("All processes")]
+        } else {
+            targets.iter().map(|t| LaneSpec::target(t)).collect()
+        };
+        lock(&self.shared).set_lanes(lanes, now_filetime());
+        self.refilter();
+    }
+
+    /// Changes the monitored targets (process names or PIDs). A running capture restarts with the
+    /// new process filter: events in the short gap are not seen.
+    pub fn set_targets(self: &Arc<Self>, targets: Vec<String>) {
+        if let Ok(mut t) = self.targets.lock() {
+            if *t == targets {
+                return;
+            }
+            t.clone_from(&targets);
+        }
+        if let Ok(mut c) = self.capture_cfg.lock() {
+            c.procs = ProcFilter::new(&targets);
+        }
+        self.apply_targets(&targets);
+        if matches!(self.phase(), Phase::Running | Phase::Starting) {
+            let me = Arc::clone(self);
+            let _ = std::thread::Builder::new()
+                .name("capture-restart".into())
+                .spawn(move || {
+                    me.stop_capture(true);
+                    me.start_capture();
+                });
+        }
+    }
+
+    /// The text of the "Path contains" box (the filter query syntax is accepted).
+    pub fn set_query(&self, text: &str) {
+        if let Ok(mut u) = self.user_query.lock() {
+            if *u == text {
+                return;
+            }
+            *u = text.to_owned();
+        }
+        self.refilter();
+    }
+
+    pub fn toggle_kind(&self, kind: Kind) {
+        let repaint = Arc::clone(&self.repaint);
+        edit_filter_async(
+            &self.shared,
+            |f| f.kinds.toggle(kind),
+            move || repaint.request(),
+        );
+    }
+
+    pub fn set_failures_only(&self, on: bool) {
+        let repaint = Arc::clone(&self.repaint);
+        edit_filter_async(
+            &self.shared,
+            |f| f.failures_only = on,
+            move || repaint.request(),
+        );
+    }
+
+    pub fn set_show_ok_open_key(&self, on: bool) {
+        let repaint = Arc::clone(&self.repaint);
+        edit_filter_async(
+            &self.shared,
+            |f| f.show_ok_open_key = on,
+            move || repaint.request(),
+        );
+    }
+
+    /// The store budget in MB (a user setting; the oldest events go at once if it shrinks).
+    pub fn set_store_mb(&self, mb: usize) {
+        self.store_mb.store(mb, Relaxed);
+        lock(&self.shared).set_store_budget(mb * 1024 * 1024);
+        self.repaint.request();
+    }
+
+    // ---- capture -------------------------------------------------------------------------
+
     /// Starts the real capture on a background thread (the window never waits for it).
     pub fn start_capture(self: &Arc<Self>) {
         if matches!(self.phase(), Phase::Starting | Phase::Running) {
@@ -185,7 +339,8 @@ impl Engine {
             .name("capture-start".into())
             .spawn(move || {
                 let (shared, notifier) = (Arc::clone(&me.shared), Arc::clone(&me.notifier));
-                let result = Capture::start(me.capture_cfg.clone(), Hooks::default(), move || {
+                let cfg = me.capture_cfg.lock().map(|c| c.clone()).unwrap_or_default();
+                let result = Capture::start(cfg, Hooks::default(), move || {
                     let n = Arc::clone(&notifier);
                     let sink = ViewSink::with_notify(shared, Arc::new(move || n.call()));
                     (Box::new(sink), ())
@@ -205,6 +360,7 @@ impl Engine {
                         if let Ok(mut g) = me.capture.lock() {
                             *g = Some(c);
                         }
+                        me.set_recording(true);
                         me.set_phase(Phase::Running);
                     }
                     Err(tracer_capture::CaptureError::Etw(etw_core::Error::AccessDenied {
@@ -224,6 +380,7 @@ impl Engine {
         let me = Arc::clone(self);
         let mut job = move || {
             let _ = c.stop();
+            me.set_recording(false);
             if me.phase() == Phase::Running {
                 me.set_phase(Phase::Stopped);
             }
@@ -250,6 +407,13 @@ impl Engine {
                 if !args.iter().any(|a| a == "--autostart") {
                     args.push("--autostart".to_owned());
                 }
+                // Keep the targets the user chose in the window.
+                if !args.iter().any(|a| a == "-p" || a == "--proc") {
+                    for t in me.targets.lock().map(|t| t.clone()).unwrap_or_default() {
+                        args.push("--proc".to_owned());
+                        args.push(t);
+                    }
+                }
                 match etw_core::elevation::relaunch_elevated(&exe, &args) {
                     Ok(etw_core::elevation::Relaunch::Started) => {
                         if let Some(ctx) = me.repaint.ctx() {
@@ -264,8 +428,53 @@ impl Engine {
             });
     }
 
-    /// Fills the store with `n` synthetic events in the background, then (if `eps > 0`) keeps
-    /// feeding `eps` events per second.
+    /// Loads the running processes for the picker (background).
+    pub fn load_processes(self: &Arc<Self>) {
+        let me = Arc::clone(self);
+        let _ = std::thread::Builder::new()
+            .name("processes".into())
+            .spawn(move || {
+                let mut list = etw_core::winutil::snapshot_processes().unwrap_or_default();
+                list.sort_by_key(|p| (p.name.to_ascii_lowercase(), p.pid));
+                if let Ok(mut g) = me.processes.lock() {
+                    *g = Some(list);
+                }
+                me.repaint.request();
+            });
+    }
+
+    // ---- export --------------------------------------------------------------------------
+
+    /// Writes the filtered view (`filtered`) or every stored event to `path` as JSONL, in the CLI's
+    /// schema, on a background thread; `notice` reports the result.
+    pub fn export(self: &Arc<Self>, filtered: bool, path: PathBuf) {
+        let me = Arc::clone(self);
+        let _ = std::thread::Builder::new()
+            .name("export".into())
+            .spawn(move || {
+                let job = lock(&me.shared).export_job(filtered);
+                let header = format!(
+                    "{{\"schema_version\":{SCHEMA_VERSION},\"tool\":\"spyglass\",\"version\":\"{}\"}}",
+                    env!("CARGO_PKG_VERSION")
+                );
+                let result = std::fs::File::create(&path).and_then(|f| {
+                    let mut w = std::io::BufWriter::new(f);
+                    job.write_jsonl(&mut w, &header, &AtomicBool::new(false))
+                });
+                if let Ok(mut n) = me.notice.lock() {
+                    *n = match result {
+                        Ok(count) => format!("Exported {count} events to {}", path.display()),
+                        Err(e) => format!("Export failed: {e}"),
+                    };
+                }
+                me.repaint.request();
+            });
+    }
+
+    // ---- synthetic and demo feeds --------------------------------------------------------
+
+    /// Fills the store with `preload` synthetic events spread over the last minute, in the
+    /// background, then (if `eps > 0`) keeps feeding `eps` events per second at the current time.
     pub fn start_synthetic(self: &Arc<Self>, preload: usize, eps: u64) {
         let me = Arc::clone(self);
         let _ = std::thread::Builder::new()
@@ -274,9 +483,16 @@ impl Engine {
                 let mut g = Gen::new(0x5EED);
                 let mut done = 0;
                 let mut last_note = Instant::now();
+                let t_end = now_filetime();
+                let span = 60 * TICKS_PER_SEC;
                 while done < preload && !me.stop_feed.load(Relaxed) {
                     let n = (preload - done).min(4096);
-                    let batch: Vec<_> = (0..n).map(|_| g.event()).collect();
+                    let batch: Vec<_> = (0..n)
+                        .map(|i| {
+                            let ts = t_end - span + ((done + i) as i64 * span) / preload as i64;
+                            g.next_event_at(ts)
+                        })
+                        .collect();
                     lock(&me.shared).push_batch(batch);
                     done += n;
                     if last_note.elapsed() > Duration::from_millis(100) || done == preload {
@@ -299,6 +515,7 @@ impl Engine {
                     me.set_phase(Phase::Idle);
                     return;
                 }
+                me.set_recording(true);
                 me.set_phase(Phase::Synthetic(eps));
                 let start = Instant::now();
                 let mut produced = 0u64;
@@ -306,7 +523,12 @@ impl Engine {
                     let due = (start.elapsed().as_secs_f64() * eps as f64) as u64;
                     let n = due.saturating_sub(produced).min(eps);
                     if n > 0 {
-                        let batch: Vec<_> = (0..n).map(|_| g.event()).collect();
+                        let now = now_filetime();
+                        let batch: Vec<_> = (0..n)
+                            .map(|i| {
+                                g.next_event_at(now - 100_000 + (i as i64 * 100_000) / n as i64)
+                            })
+                            .collect();
                         lock(&me.shared).push_batch(batch);
                         produced += n;
                         if let Some(b) = &me.bench {
@@ -315,6 +537,75 @@ impl Engine {
                         me.notifier.call();
                     }
                     std::thread::sleep(Duration::from_millis(10));
+                }
+            });
+    }
+
+    /// A screenshot-ready scenario: the last minute is already there (a long burst on the first
+    /// target, a shorter one on the second) and the feed goes on with a new burst every 40 s.
+    pub fn start_demo(self: &Arc<Self>) {
+        let me = Arc::clone(self);
+        let _ = std::thread::Builder::new()
+            .name("demo".into())
+            .spawn(move || {
+                let mut g = Gen::new(0xDE30);
+                // History: 240 cells of 250 ms ending now.
+                let t_end = now_filetime();
+                let cell = 2_500_000i64;
+                let mut batch = Vec::new();
+                for b in 0..240i64 {
+                    let t = -60.0 + (b as f64 + 0.5) * 0.25;
+                    for (p, n) in demo_counts(t) {
+                        for i in 0..n {
+                            let ts = t_end - (240 - b) * cell + (i as i64 * cell) / n.max(1) as i64;
+                            let p = if p == usize::MAX {
+                                g.other_process()
+                            } else {
+                                p
+                            };
+                            batch.push(g.event_at(ts, p));
+                        }
+                    }
+                    if batch.len() > 4096 {
+                        lock(&me.shared).push_batch(std::mem::take(&mut batch));
+                    }
+                }
+                lock(&me.shared).push_batch(batch);
+                me.set_recording(true);
+                me.set_phase(Phase::Synthetic(0));
+                me.notifier.call();
+                // Live: every 20 ms the events the profile says happened in that slice.
+                let start = Instant::now();
+                let mut carry = [0.0f64; 3];
+                let mut last_t = 0.0f64;
+                while !me.stop_feed.load(Relaxed) {
+                    std::thread::sleep(Duration::from_millis(20));
+                    let t = start.elapsed().as_secs_f64();
+                    let dt = t - last_t;
+                    last_t = t;
+                    let now = now_filetime();
+                    let mut batch = Vec::new();
+                    for (k, (p, rate)) in demo_rates(t).into_iter().enumerate() {
+                        carry[k] += rate * dt;
+                        let n = carry[k] as usize;
+                        carry[k] -= n as f64;
+                        for i in 0..n {
+                            let ts = now - 200_000 + (i as i64 * 200_000) / n.max(1) as i64;
+                            let p = if p == usize::MAX {
+                                g.other_process()
+                            } else {
+                                p
+                            };
+                            batch.push(g.event_at(ts, p));
+                        }
+                    }
+                    if !batch.is_empty() {
+                        if let Some(b) = &me.bench {
+                            b.events(batch.len() as u64);
+                        }
+                        lock(&me.shared).push_batch(batch);
+                        me.notifier.call();
+                    }
                 }
             });
     }
@@ -334,11 +625,9 @@ impl Engine {
                         g.tick();
                         g.generation()
                     };
-                    let running = me.capture.lock().is_ok_and(|g| g.is_some());
                     let mut changed = generation != last_gen;
                     last_gen = generation;
-                    if running
-                        && let Ok(g) = me.capture.lock()
+                    if let Ok(g) = me.capture.lock()
                         && let Some(c) = g.as_ref()
                     {
                         let new = LiveStats {
@@ -368,5 +657,71 @@ impl Engine {
         if first && let Some(b) = &self.bench {
             b.finish();
         }
+    }
+}
+
+/// Events per second of the demo for the two targets and "everything else" at `t` seconds from
+/// the moment the demo started (negative = the minute that is already on the strip).
+fn demo_rates(t: f64) -> [(usize, f64); 3] {
+    let burst = |centre: f64, width: f64, peak: f64| peak * (-((t - centre) / width).powi(2)).exp();
+    // History bursts, then a new pair every 40 s.
+    let mut discord = 150.0 * (1.0 + 0.3 * (t * 0.9).sin())
+        + burst(-33.0, 4.5, 7_000.0)
+        + burst(-48.0, 1.5, 1_400.0);
+    let mut steam = 55.0 * (1.0 + 0.4 * (t * 0.6).cos()) + burst(-12.0, 2.5, 2_800.0);
+    for k in 0..1000 {
+        let c = 14.0 + 40.0 * f64::from(k);
+        if c > t + 12.0 {
+            break;
+        }
+        if k % 2 == 0 {
+            steam += burst(c, 2.5, 2_800.0);
+            discord += burst(c + 20.0, 4.0, 6_000.0);
+        } else {
+            discord += burst(c, 4.0, 6_000.0);
+            steam += burst(c + 20.0, 2.5, 2_800.0);
+        }
+    }
+    [(DISCORD, discord), (STEAM, steam), (usize::MAX, 40.0)]
+}
+
+/// [`demo_rates`] as event counts of one 250 ms cell.
+fn demo_counts(t: f64) -> [(usize, usize); 3] {
+    let r = demo_rates(t);
+    [
+        (r[0].0, (r[0].1 * 0.25) as usize),
+        (r[1].0, (r[1].1 * 0.25) as usize),
+        (r[2].0, (r[2].1 * 0.25) as usize),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_demo_has_a_visible_burst_in_the_history() {
+        let cells: Vec<_> = (0..240)
+            .map(|b| demo_counts(-60.0 + (b as f64 + 0.5) * 0.25))
+            .collect();
+        let discord_peak = cells.iter().map(|c| c[0].1).max().unwrap();
+        let discord_quiet = cells.iter().map(|c| c[0].1).min().unwrap();
+        // A peak of about 7000/s is 1750 events per cell, the quiet level a few tens.
+        assert!(
+            discord_peak > 1_500 && discord_quiet < 60,
+            "{discord_peak} {discord_quiet}"
+        );
+        let steam_peak = cells.iter().map(|c| c[1].1).max().unwrap();
+        assert!(steam_peak > 500, "{steam_peak}");
+        // The burst sits in the middle of the minute, not at its edge.
+        let at = cells.iter().position(|c| c[0].1 == discord_peak).unwrap();
+        assert!((60..110).contains(&at), "{at}");
+    }
+
+    #[test]
+    fn the_filetime_clock_is_sane() {
+        let a = now_filetime();
+        assert!(a > 133_000_000_000_000_000, "{a}");
+        assert!(now_filetime() >= a);
     }
 }

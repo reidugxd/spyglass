@@ -10,13 +10,15 @@
 
 use crate::aggregate::{Aggregates, RateHistory, TopEntry};
 use crate::filter::{Memo, ViewFilter};
+use crate::heat::{BUCKETS, Heat, LaneSpec};
 use crate::packed::{Chunk, EventView, PackedRef};
 use crate::store::{DEFAULT_CHUNK_EVENTS, EventStore, Rolled};
 use crate::style::{Severity, failure_str, severity};
 use std::collections::VecDeque;
+use std::io::Write;
 use std::sync::Arc;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use tracer_engine::model::{Event, Kind, Op};
 
 #[derive(Debug, Clone)]
@@ -157,6 +159,19 @@ pub struct Snapshot {
     pub filter: ViewFilter,
 }
 
+/// The counters a status bar shows (cheap: no allocation, unlike a [`Snapshot`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ViewStats {
+    pub stored: usize,
+    pub evicted: u64,
+    pub store_bytes: usize,
+    pub store_budget: usize,
+    pub total_seen: u64,
+    pub eps_now: u64,
+    pub paused: bool,
+    pub arrived_while_paused: u64,
+}
+
 /// The matching positions of one sealed chunk.
 #[derive(Clone)]
 pub struct ChunkIdx {
@@ -264,6 +279,58 @@ impl AggJob {
     }
 }
 
+/// A chunk and, for a filtered export, the positions in it to write (`None` = all of it).
+type ExportPart = (Arc<Chunk>, Option<Arc<[u32]>>);
+
+/// Events to write to a file (see [`ViewState::export_job`]).
+pub struct ExportJob {
+    parts: Vec<ExportPart>,
+}
+
+impl ExportJob {
+    /// Number of events that will be written.
+    pub fn len(&self) -> usize {
+        self.parts
+            .iter()
+            .map(|(c, m)| m.as_ref().map_or(c.len(), |m| m.len()))
+            .sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Writes `header` as the first line, then one JSON line per event in the CLI's schema, in stored
+    /// order (which, like the CLI's output, is not strictly ordered by `ts`). Stops early, with
+    /// `Ok(written)`, when `cancel` is set.
+    pub fn write_jsonl(
+        &self,
+        w: &mut dyn Write,
+        header: &str,
+        cancel: &AtomicBool,
+    ) -> std::io::Result<u64> {
+        writeln!(w, "{header}")?;
+        let mut n = 0;
+        for (chunk, matches) in &self.parts {
+            if cancel.load(Relaxed) {
+                break;
+            }
+            let mut put = |i: usize| -> std::io::Result<()> {
+                serde_json::to_writer(&mut *w, &chunk.get(i).to_event())?;
+                w.write_all(b"\n")?;
+                n += 1;
+                Ok(())
+            };
+            match matches {
+                Some(m) => m.iter().try_for_each(|&i| put(i as usize))?,
+                None => (0..chunk.len()).try_for_each(&mut put)?,
+            }
+        }
+        w.flush()?;
+        Ok(n)
+    }
+}
+
 pub struct ViewState {
     cfg: ViewConfig,
     store: EventStore,
@@ -273,6 +340,7 @@ pub struct ViewState {
     tail_matches: Vec<u32>,
     total_matching: usize,
     agg: Aggregates,
+    heat: Heat,
     rate: RateHistory,
     top_procs: Vec<TopEntry>,
     top_paths: Vec<TopEntry>,
@@ -300,6 +368,7 @@ impl ViewState {
             tail_matches: Vec::new(),
             total_matching: 0,
             agg: Aggregates::default(),
+            heat: Heat::new(vec![LaneSpec::all("All processes")]),
             top_procs: Vec::new(),
             top_paths: Vec::new(),
             paused_at: None,
@@ -336,6 +405,7 @@ impl ViewState {
         self.rate.count();
         let tail_first = self.store.tail().first_seq();
         let r = self.store.append(ev);
+        self.heat.record(r.ts(), r.process(), r.pid());
         let matched = self.filter.matches_with(&r, None);
         if matched {
             self.agg.add(r.pid(), r.process_arc(), r.path_arc());
@@ -615,6 +685,107 @@ impl ViewState {
             if out.len() == count {
                 return;
             }
+        }
+    }
+
+    /// Replaces the lanes of the thermal strip and refills them from the stored events of the last
+    /// minute (so a lane added later still shows its recent past).
+    pub fn set_lanes(&mut self, lanes: Vec<LaneSpec>, now_filetime: i64) {
+        // Bound the work done under the lock: at most this many of the newest chunks.
+        const MAX_SCAN_CHUNKS: usize = 600;
+        let mut heat = Heat::new(lanes);
+        let horizon = now_filetime - BUCKETS as i64 * 2_500_000;
+        for r in self.store.tail().iter() {
+            if r.ts() >= horizon {
+                heat.record(r.ts(), r.process(), r.pid());
+            }
+        }
+        for c in self.store.sealed().iter().rev().take(MAX_SCAN_CHUNKS) {
+            if c.iter().map(|r| r.ts()).max().is_none_or(|t| t < horizon) {
+                break;
+            }
+            for r in c.iter().filter(|r| r.ts() >= horizon) {
+                heat.record(r.ts(), r.process(), r.pid());
+            }
+        }
+        self.heat = heat;
+        self.bump();
+    }
+
+    pub fn lanes(&self) -> &[LaneSpec] {
+        self.heat.lanes()
+    }
+
+    /// The last minute of every lane (see [`Heat::fill`]); returns the lane count.
+    pub fn heat_fill(&self, now_filetime: i64, out: &mut Vec<u32>) -> usize {
+        self.heat.fill(now_filetime, out)
+    }
+
+    /// Row (among the visible, matching ones) of the first event at or after `filetime`: where a
+    /// click on the thermal strip lands. Stored order follows event time closely but not exactly
+    /// (file creates are emitted late), so this is the nearest row, not an exact one.
+    pub fn rank_for_ts(&self, filetime: i64) -> usize {
+        let mut rank = 0usize;
+        for (c, chunk) in self.index.iter().zip(self.store.sealed()) {
+            let Some(&last) = c.matches.last() else {
+                continue;
+            };
+            if chunk.get(last as usize).ts() < filetime {
+                rank += c.matches.len();
+                continue;
+            }
+            let k = c
+                .matches
+                .partition_point(|p| chunk.get(*p as usize).ts() < filetime);
+            return (rank + k).min(self.visible_len().saturating_sub(1));
+        }
+        let tail = self.store.tail();
+        let k = self
+            .tail_matches
+            .partition_point(|p| tail.get(*p as usize).ts() < filetime);
+        (rank + k).min(self.visible_len().saturating_sub(1))
+    }
+
+    /// Changes the event store budget (a user setting); the oldest chunks go at once if needed.
+    pub fn set_store_budget(&mut self, bytes: usize) {
+        let evicted_chunks = self.store.set_budget(bytes);
+        self.sync_roll(Rolled {
+            sealed: None,
+            evicted_chunks,
+        });
+        self.bump();
+    }
+
+    /// Everything needed to write the filtered view (`filtered`) or every stored event to a file,
+    /// off the lock. Seals the tail so all events sit in immutable chunks.
+    pub fn export_job(&mut self, filtered: bool) -> ExportJob {
+        if let Some(range) = self.store.seal_now() {
+            self.sync_roll(Rolled {
+                sealed: Some(range),
+                evicted_chunks: 0,
+            });
+        }
+        let parts = self
+            .index
+            .iter()
+            .zip(self.store.sealed())
+            .map(|(i, c)| (Arc::clone(c), filtered.then(|| Arc::clone(&i.matches))))
+            .collect();
+        ExportJob { parts }
+    }
+
+    pub fn stats(&self) -> ViewStats {
+        ViewStats {
+            stored: self.store.len(),
+            evicted: self.store.evicted(),
+            store_bytes: self.store.bytes(),
+            store_budget: self.store.budget(),
+            total_seen: self.total_seen,
+            eps_now: self.rate.last(),
+            paused: self.is_paused(),
+            arrived_while_paused: self
+                .paused_at
+                .map_or(0, |p| self.store.next_seq().saturating_sub(p)),
         }
     }
 
@@ -977,6 +1148,96 @@ mod tests {
             "OBJECT_NAME_NOT_FOUND"
         );
         assert!(Label::default().is_empty());
+    }
+
+    #[test]
+    fn lanes_count_new_events_and_are_refilled_from_the_store() {
+        let mut s = small();
+        let now = 133_800_000_000_000_000i64;
+        for i in 0..400 {
+            let mut e = ev(Kind::File, Op::Read, "C:\\x", None);
+            e.ts = now - 1_000_000 * (i % 40) as i64;
+            e.process = Some(if i % 4 == 0 { "steam.exe" } else { "other.exe" }.to_owned());
+            s.push(e);
+        }
+        s.set_lanes(vec![LaneSpec::target("steam"), LaneSpec::all("all")], now);
+        let mut out = Vec::new();
+        assert_eq!(s.heat_fill(now, &mut out), 2);
+        let sum = |lane: usize| {
+            out[lane * BUCKETS..(lane + 1) * BUCKETS]
+                .iter()
+                .sum::<u32>()
+        };
+        assert_eq!((sum(0), sum(1)), (100, 400), "history was re-bucketed");
+        let mut e = ev(Kind::File, Op::Read, "C:\\x", None);
+        e.ts = now;
+        e.process = Some("steam.exe".into());
+        s.push(e);
+        s.heat_fill(now, &mut out);
+        assert_eq!(out[..BUCKETS].iter().sum::<u32>(), 101);
+    }
+
+    #[test]
+    fn rank_for_ts_finds_the_nearest_row_across_chunks() {
+        let mut s = small();
+        for i in 0..1_000 {
+            let mut e = ev(Kind::File, Op::Read, &format!("C:\\f{i}"), None);
+            e.ts = 1_000_000 + i as i64 * 10;
+            s.push(e);
+        }
+        for want in [0usize, 1, 63, 64, 500, 999] {
+            assert_eq!(s.rank_for_ts(1_000_000 + want as i64 * 10), want);
+        }
+        assert_eq!(s.rank_for_ts(i64::MAX), 999, "clamped to the last row");
+        assert_eq!(s.rank_for_ts(0), 0);
+        s.edit_filter(|f| f.set_query("f5"));
+        let r = s.rank_for_ts(1_000_000 + 500 * 10);
+        let mut v = Vec::new();
+        s.fill_rows(r, 1, &mut v);
+        assert!(v[0].seq >= 500, "first matching row at or after the time");
+    }
+
+    #[test]
+    fn a_smaller_budget_evicts_at_once_and_keeps_the_index_aligned() {
+        let mut s = small();
+        mixed(&mut s, 0, 30_000);
+        assert_eq!(s.snapshot(1).evicted, 0);
+        s.set_store_budget(100 * 1024);
+        assert!(s.snapshot(1).evicted > 0);
+        assert_eq!(rows_of(&mut s), expected(&s));
+    }
+
+    #[test]
+    fn export_writes_the_header_and_the_view_or_everything() {
+        let mut s = small();
+        mixed(&mut s, 0, 500);
+        s.edit_filter(|f| f.set_query("k:reg"));
+        let cancel = AtomicBool::new(false);
+        let write = |job: &ExportJob| {
+            let mut buf = Vec::new();
+            let n = job
+                .write_jsonl(&mut buf, "{\"schema_version\":1}", &cancel)
+                .unwrap();
+            (n, String::from_utf8(buf).unwrap())
+        };
+        let view = s.export_job(true);
+        let all = s.export_job(false);
+        assert_eq!((view.len(), all.len()), (s.visible_len(), 500));
+        let (n, text) = write(&view);
+        assert_eq!(n as usize, view.len());
+        let mut lines = text.lines();
+        assert_eq!(lines.next(), Some("{\"schema_version\":1}"));
+        for l in lines {
+            let v: serde_json::Value = serde_json::from_str(l).unwrap();
+            assert_eq!(v["kind"], "registry");
+        }
+        let (n, text) = write(&all);
+        assert_eq!((n, text.lines().count()), (500, 501));
+        cancel.store(true, Relaxed);
+        assert_eq!(write(&all).0, 0, "a cancelled export stops");
+        // The live state still works after the tail was sealed for the export.
+        mixed(&mut s, 500, 600);
+        assert_eq!(rows_of(&mut s), expected(&s));
     }
 
     /// Orientation only (`cargo test --release -p tracer-view throughput -- --ignored --nocapture`):

@@ -109,6 +109,13 @@ impl EventStore {
         n
     }
 
+    /// Changes the budget (a user setting) and evicts at once what no longer fits; returns how many
+    /// chunks were dropped (the caller's index must follow).
+    pub fn set_budget(&mut self, bytes: usize) -> usize {
+        self.budget = bytes.max(64 * 1024);
+        self.evict()
+    }
+
     pub fn get(&self, seq: u64) -> Option<PackedRef<'_>> {
         if seq >= self.next_seq {
             return None;

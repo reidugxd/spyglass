@@ -1,10 +1,15 @@
 //! `spyglass-gui`: the desktop window (M7). Opens instantly without admin rights; capture starts in
 //! the background, through an elevated relaunch if needed. See docs/BENCHMARKS.md for the numbers.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#![deny(unsafe_op_in_unsafe_fn)]
+#![warn(clippy::undocumented_unsafe_blocks)]
 
 mod app;
 mod bench;
 mod engine;
+mod fonts;
+mod savedialog;
+mod strip;
 mod synth;
 mod table;
 mod theme;
@@ -13,7 +18,7 @@ use clap::Parser;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tracer_capture::{CaptureConfig, OpKind};
-use tracer_engine::filter::{PathFilter, ProcFilter};
+use tracer_engine::filter::PathFilter;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -41,6 +46,12 @@ struct Args {
     /// Start capturing right away (what the elevated relaunch passes).
     #[arg(long)]
     autostart: bool,
+
+    /// A screenshot-ready scenario (no admin, no capture): two targets, the last minute already on
+    /// the thermal strip with a long burst on the first and a shorter one on the second, and a new
+    /// burst every 40 seconds.
+    #[arg(long)]
+    demo: bool,
 
     /// Feed the window with N synthetic events per second instead of capturing (needs no admin).
     #[arg(long, value_name = "EPS")]
@@ -109,9 +120,12 @@ fn main() -> eframe::Result {
         b.spawn_sampler();
     }
 
+    let mut targets = args.procs.clone();
+    if args.demo && targets.is_empty() {
+        targets = vec!["discord.exe".to_owned(), "steam.exe".to_owned()];
+    }
     let capture = CaptureConfig {
         ops: op_kinds(&args.ops),
-        procs: ProcFilter::new(&args.procs),
         children: args.children,
         path: PathFilter::new(args.path.as_deref()),
         ..CaptureConfig::default()
@@ -120,6 +134,8 @@ fn main() -> eframe::Result {
         engine::Settings {
             store_bytes: args.store_mb.saturating_mul(1024 * 1024),
             capture,
+            targets,
+            demo: args.demo,
         },
         bench,
     );
@@ -129,7 +145,9 @@ fn main() -> eframe::Result {
         tracer_view::lock(&engine.shared).pause();
         engine.repaint.set_paused(true);
     }
-    if args.synthetic.is_some() || args.preload.is_some() {
+    if args.demo {
+        engine.start_demo();
+    } else if args.synthetic.is_some() || args.preload.is_some() {
         engine.start_synthetic(args.preload.unwrap_or(0), args.synthetic.unwrap_or(0));
     } else if args.autostart {
         engine.start_capture();

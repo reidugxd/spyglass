@@ -1,8 +1,8 @@
 //! Live view filters. A [`ViewFilter`] is cheap to evaluate per event (no allocation) and is the
 //! only thing the renderers edit: toggles from hotkeys plus a one-line query.
 //!
-//! Query syntax (space separated, all terms must match): `p:NAME` process name substring or exact
-//! PID, `path:TEXT` (or a bare word) path substring, `k:file|reg|proc|image` kind, `op:Write`
+//! Query syntax (space separated, all terms must match, except that several `p:` terms are
+//! alternatives): `p:NAME` process name substring or exact PID, `path:TEXT` (or a bare word) path substring, `k:file|reg|proc|image` kind, `op:Write`
 //! operation, `!fail` failures only. Matching is ASCII case-insensitive.
 
 use crate::packed::EventView;
@@ -216,10 +216,9 @@ impl ViewFilter {
                     .or_insert_with(|| self.name_mask(e.process())),
                 _ => self.name_mask(e.process()),
             };
-            for (i, pid) in self.proc_pids.iter().enumerate() {
-                if mask >> i & 1 == 0 && *pid != Some(e.pid()) {
-                    return false;
-                }
+            // Several `p:` terms are alternatives (the targets of the window): any one may match.
+            if mask == 0 && !self.proc_pids.contains(&Some(e.pid())) {
+                return false;
             }
         }
         for o in &self.ops {
@@ -300,6 +299,23 @@ mod tests {
         let mut g = ViewFilter::default();
         g.set_query("!fail");
         assert!(g.matches(&bad) && !g.matches(&ok));
+    }
+
+    #[test]
+    fn several_process_terms_are_alternatives() {
+        let mut f = ViewFilter::default();
+        f.set_query("p:a.exe p:b.exe");
+        assert!(f.matches(&ev(Kind::File, Op::Read, "C:\\a", None)), "a.exe");
+        f.set_query("p:b.exe p:1");
+        assert!(
+            f.matches(&ev(Kind::File, Op::Read, "C:\\a", None)),
+            "pid 1 is the other alternative"
+        );
+        f.set_query("p:b.exe p:2 k:reg");
+        assert!(
+            !f.matches(&ev(Kind::File, Op::Read, "C:\\a", None)),
+            "no alternative matches"
+        );
     }
 
     #[test]

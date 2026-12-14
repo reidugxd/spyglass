@@ -5,6 +5,7 @@
 
 pub mod aggregate;
 pub mod filter;
+pub mod heat;
 pub mod packed;
 pub mod sink;
 pub mod state;
@@ -14,5 +15,7 @@ pub mod style;
 
 pub use filter::{KindSet, ViewFilter};
 pub use sink::{Notify, Shared, ViewSink, edit_filter_async, lock, shared};
-pub use state::{AggJob, FilterJob, Label, Row, RowData, Snapshot, ViewConfig, ViewState};
+pub use state::{
+    AggJob, ExportJob, FilterJob, Label, Row, RowData, Snapshot, ViewConfig, ViewState, ViewStats,
+};
 pub use status::Status;

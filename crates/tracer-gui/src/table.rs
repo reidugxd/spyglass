@@ -1,4 +1,4 @@
-//! The event table (M7 S4): custom-painted, virtualized, with a cache of formatted cells.
+//! The event table (M7 S4/S5): custom-painted, virtualized, with a cache of formatted cells.
 //!
 //! Hot path per frame: `ViewState::fill_rows` (shared strings, no allocation) -> [`RowCache::lookup`]
 //! for each VISIBLE row -> paint the cached cells. A row is formatted only the first time it becomes
@@ -6,37 +6,59 @@
 //! layout, so it never allocates either. The text layout (egui's `Galley`) of a cell is created
 //! when the row is formatted and reused by every later frame. What egui itself allocates per
 //! frame (shape lists, the layout of new rows) is egui's and is reported separately by a test.
+//!
+//! Columns: time | process | pid | kind glyph + operation | path (directory in secondary text, the
+//! file or key name in primary text) | result (a cross and the status for failures only).
 
-use crate::theme;
+use crate::theme::{self, P};
 use eframe::egui::{self, Color32, FontId, Rect, Sense, pos2, vec2};
 use std::fmt::Write as _;
 use std::sync::Arc;
-use tracer_view::style::{ellipsize_middle_into, kind_label, kind_tint, time_of_day_into};
+use tracer_view::style::{ellipsize_middle_into, time_of_day_into};
 use tracer_view::{RowData, Shared, lock};
 
-pub const COLS: usize = 6;
+pub const COLS: usize = 8;
 pub const C_TIME: usize = 0;
 pub const C_PROC: usize = 1;
-pub const C_KIND: usize = 2;
-pub const C_OP: usize = 3;
-pub const C_PATH: usize = 4;
-pub const C_RESULT: usize = 5;
-const HEADERS: [&str; COLS] = ["time", "process", "kind", "operation", "path", "result"];
+pub const C_PID: usize = 2;
+pub const C_GLYPH: usize = 3;
+pub const C_OP: usize = 4;
+pub const C_DIR: usize = 5;
+pub const C_NAME: usize = 6;
+pub const C_RESULT: usize = 7;
+const HEADERS: [(&str, usize); 6] = [
+    ("Time", C_TIME),
+    ("Process", C_PROC),
+    ("PID", C_PID),
+    ("Operation", C_GLYPH),
+    ("Path", C_DIR),
+    ("Result", C_RESULT),
+];
 
-/// Maximum characters of each column (the path column takes what the window leaves).
+/// Maximum characters of each column (the path columns take what the window leaves).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Layout {
     pub chars: [u16; COLS],
 }
 
-const FIXED_CHARS: [u16; COLS] = [12, 26, 5, 11, 0, 24];
+/// Characters of the fixed columns and the gaps between them (two characters between columns).
+const FIXED: [u16; COLS] = [12, 18, 7, 1, 11, 0, 0, 26];
+const FIXED_WIDTH_CHARS: usize = 12 + 2 + 18 + 2 + 7 + 2 + 1 + 1 + 11 + 2 + 2 + 26;
 
 impl Layout {
     pub fn for_width(width_chars: usize) -> Self {
-        let mut chars = FIXED_CHARS;
-        let fixed: usize = chars.iter().map(|c| usize::from(*c) + 1).sum();
-        chars[C_PATH] = width_chars.saturating_sub(fixed).clamp(10, 1000) as u16;
+        let mut chars = FIXED;
+        let path = width_chars
+            .saturating_sub(FIXED_WIDTH_CHARS)
+            .clamp(10, 1000) as u16;
+        chars[C_DIR] = path;
+        chars[C_NAME] = path;
         Layout { chars }
+    }
+
+    /// Characters available to the whole path (directory plus name).
+    pub fn path_chars(&self) -> usize {
+        usize::from(self.chars[C_DIR])
     }
 }
 
@@ -144,68 +166,100 @@ impl<G> RowCache<G> {
     }
 }
 
-/// Writes the six cells of `r` into their (cleared) buffers.
+/// Writes the cells of `r` into their (cleared) buffers.
 fn format_row<G>(cells: &mut [Cell<G>; COLS], r: &RowData, l: &Layout) {
     for c in cells.iter_mut() {
         c.text.clear();
         c.galley = None;
     }
     time_of_day_into(&mut cells[C_TIME].text, r.ts);
-    {
-        // "name (pid)": the name gives way, the pid stays.
-        let pid_len = digits(r.pid) + 3;
-        let name_max = usize::from(l.chars[C_PROC]).saturating_sub(pid_len).max(1);
-        let t = &mut cells[C_PROC].text;
-        ellipsize_middle_into(t, r.process.as_deref().unwrap_or("?"), name_max);
-        let _ = write!(t, " ({})", r.pid);
-    }
-    cells[C_KIND].text.push_str(kind_label(r.kind));
+    ellipsize_middle_into(
+        &mut cells[C_PROC].text,
+        r.process.as_deref().unwrap_or("?"),
+        usize::from(l.chars[C_PROC]),
+    );
+    let _ = write!(cells[C_PID].text, "{}", r.pid);
+    cells[C_GLYPH].text.push_str(theme::kind_glyph(r.kind));
     cells[C_OP].text.push_str(r.op.as_str());
     match r.path.as_deref() {
-        Some(p) => ellipsize_middle_into(&mut cells[C_PATH].text, p, usize::from(l.chars[C_PATH])),
-        None => cells[C_PATH].text.push_str("(unresolved)"),
+        Some(p) => push_path(cells, p, l.path_chars()),
+        None => cells[C_NAME].text.push_str("(unresolved)"),
     }
-    ellipsize_middle_into(
-        &mut cells[C_RESULT].text,
-        r.result.as_str(),
-        usize::from(l.chars[C_RESULT]),
-    );
+    if !r.result.is_empty() {
+        let t = &mut cells[C_RESULT].text;
+        t.push_str(theme::FAIL_MARK);
+        t.push(' ');
+        ellipsize_middle_into(t, r.result.as_str(), usize::from(l.chars[C_RESULT]) - 2);
+    }
 }
 
-fn digits(mut n: u32) -> usize {
-    let mut d = 1;
-    while n >= 10 {
-        n /= 10;
-        d += 1;
+/// Splits a path into directory and name. When it does not fit, the directory gives way (middle
+/// ellipsis) so the file or key name stays whole; a name longer than the column is ellipsized itself.
+fn push_path<G>(cells: &mut [Cell<G>; COLS], path: &str, max: usize) {
+    let (dir, name) = path.rsplit_once('\\').map_or(("", path), |(d, n)| {
+        // keep the trailing backslash with the directory
+        (&path[..d.len() + 1], n)
+    });
+    let total = path.chars().count();
+    if total <= max {
+        cells[C_DIR].text.push_str(dir);
+        cells[C_NAME].text.push_str(name);
+        return;
     }
-    d
+    let name_chars = name.chars().count();
+    if name_chars >= max {
+        ellipsize_middle_into(&mut cells[C_NAME].text, name, max);
+    } else {
+        ellipsize_middle_into(&mut cells[C_DIR].text, dir, max - name_chars);
+        cells[C_NAME].text.push_str(name);
+    }
 }
 
 fn cell_color(col: usize, r: &RowData) -> Color32 {
     match col {
-        C_TIME => theme::DIM,
-        C_KIND => theme::tint(kind_tint(r.kind)),
-        C_PATH => theme::path_color(r.severity),
-        C_RESULT => theme::FAIL,
-        _ => theme::TEXT,
+        C_TIME | C_PID | C_DIR => P.secondary,
+        C_GLYPH => theme::kind_color(r.kind),
+        C_RESULT => P.fail,
+        C_NAME => theme::name_color(r.severity),
+        _ => P.text,
     }
 }
 
-/// The table widget's state: the cache and the reused row buffer.
+/// What a frame of the table tells the app.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TableOut {
+    /// A row was clicked this frame.
+    pub clicked: Option<u64>,
+    /// The view is scrolled to its newest rows (so it follows new events).
+    pub at_bottom: bool,
+}
+
+/// The table widget's state: the cache, the reused row buffer and the selection.
 pub struct Table {
     cache: RowCache<Arc<egui::Galley>>,
     rows: Vec<RowData>,
     ppp: f32,
     font: FontId,
+    /// The selected row (a sequence number; rows never change once stored).
+    pub selected: Option<u64>,
+    pending_offset: Option<f32>,
+    viewport_h: f32,
+    /// Stay on the newest rows as events arrive. A jump to a moment turns it off; scrolling back
+    /// to the bottom or `scroll_to_end` turns it on.
+    follow: bool,
 }
 
 impl Table {
     pub fn new() -> Self {
         Table {
-            cache: RowCache::new(256, Layout::for_width(120)),
+            cache: RowCache::new(256, Layout::for_width(160)),
             rows: Vec::with_capacity(256),
             ppp: 0.0,
             font: theme::mono_font(),
+            selected: None,
+            pending_offset: None,
+            viewport_h: 400.0,
+            follow: true,
         }
     }
 
@@ -214,104 +268,161 @@ impl Table {
         (self.cache.hits, self.cache.misses)
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, view: &Shared) {
+    /// Scrolls so that `row` (an index into the filtered view) is in the middle of the table.
+    pub fn scroll_to_row(&mut self, row: usize) {
+        let y = row as f32 * theme::ROW_HEIGHT - self.viewport_h / 2.0;
+        self.pending_offset = Some(y.max(0.0));
+        self.follow = false;
+    }
+
+    /// Scrolls to the newest rows; the table follows new events from there.
+    pub fn scroll_to_end(&mut self) {
+        self.pending_offset = Some(f32::MAX / 4.0);
+        self.follow = true;
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui, view: &Shared) -> TableOut {
         let ppp = ui.ctx().pixels_per_point();
         if (ppp - self.ppp).abs() > f32::EPSILON {
             self.ppp = ppp;
             self.cache.invalidate_layouts();
         }
-        let char_w = ui.fonts_mut(|f| f.glyph_width(&self.font, 'M'));
+        let cw = ui.fonts_mut(|f| f.glyph_width(&self.font, 'M'));
         let width = ui.available_width();
-        let layout = Layout::for_width(((width - 2.0 * theme::CELL_PAD) / char_w) as usize);
+        let layout = Layout::for_width(((width - 2.0 * theme::CELL_PAD) / cw) as usize);
         self.cache.set_layout(layout);
-        let header_painter = ui.painter().clone();
+
+        // Header: secondary text on the raised surface.
         let (hrect, _) =
-            ui.allocate_exact_size(vec2(width, theme::ROW_HEIGHT + 4.0), Sense::hover());
-        header_painter.rect_filled(hrect, 0.0, theme::PANEL);
-        let xs = column_xs(hrect.left() + theme::CELL_PAD, char_w, &layout);
-        for (c, h) in HEADERS.iter().enumerate() {
-            let x = if c == C_RESULT {
-                hrect.right() - theme::CELL_PAD - f32::from(layout.chars[C_RESULT]) * char_w
-            } else {
-                xs[c]
-            };
-            header_painter.text(
-                pos2(x, hrect.center().y),
+            ui.allocate_exact_size(vec2(width, theme::ROW_HEIGHT + 6.0), Sense::hover());
+        ui.painter().rect_filled(hrect, 0.0, P.raised);
+        let g = Geometry::new(
+            hrect.left() + theme::CELL_PAD,
+            hrect.right() - theme::CELL_PAD,
+            cw,
+            &layout,
+        );
+        for (title, col) in HEADERS {
+            ui.painter().text(
+                pos2(g.x(col), hrect.center().y),
                 egui::Align2::LEFT_CENTER,
-                h,
-                self.font.clone(),
-                theme::DIM,
+                title,
+                theme::ui_font(12.5),
+                P.secondary,
             );
         }
 
         let total = lock(view).visible_len();
-        egui::ScrollArea::vertical()
+        let mut area = egui::ScrollArea::vertical()
             .auto_shrink([false, false])
-            .stick_to_bottom(true)
-            .show_viewport(ui, |ui, viewport| {
-                let (rect, _) = ui.allocate_exact_size(
-                    vec2(width, total as f32 * theme::ROW_HEIGHT),
-                    Sense::hover(),
-                );
-                let first = (viewport.min.y / theme::ROW_HEIGHT).floor().max(0.0) as usize;
-                let last = ((viewport.max.y / theme::ROW_HEIGHT).ceil() as usize + 1).min(total);
-                let n = last.saturating_sub(first);
-                self.cache.ensure_slots(n * 2);
-                lock(view).fill_rows(first, n, &mut self.rows);
-                let painter = ui.painter();
-                let xs = column_xs(rect.left() + theme::CELL_PAD, char_w, &layout);
-                for (k, r) in self.rows.iter().enumerate() {
-                    let y = rect.top() + (first + k) as f32 * theme::ROW_HEIGHT;
-                    if (first + k) % 2 == 1 {
-                        painter.rect_filled(
-                            Rect::from_min_size(
-                                pos2(rect.left(), y),
-                                vec2(width, theme::ROW_HEIGHT),
-                            ),
-                            0.0,
-                            theme::STRIPE,
-                        );
-                    }
-                    let (slot, fresh) = self.cache.lookup(r);
-                    let cells = self.cache.cells(slot);
-                    for (c, cell) in cells.iter_mut().enumerate() {
-                        if fresh && !cell.text.is_empty() {
-                            // egui's own work, once per row (it takes the text by value).
-                            cell.galley = Some(painter.layout_no_wrap(
-                                cell.text.clone(),
-                                self.font.clone(),
-                                cell_color(c, r),
-                            ));
-                        }
-                        if let Some(g) = &cell.galley {
-                            let x = if c == C_RESULT {
-                                rect.right()
-                                    - theme::CELL_PAD
-                                    - f32::from(layout.chars[C_RESULT]) * char_w
-                            } else {
-                                xs[c]
-                            };
-                            painter.galley(
-                                pos2(x, y + (theme::ROW_HEIGHT - g.size().y) / 2.0),
-                                Arc::clone(g),
-                                cell_color(c, r),
-                            );
-                        }
-                    }
+            .stick_to_bottom(self.follow);
+        if let Some(y) = self.pending_offset.take() {
+            area = area.vertical_scroll_offset(y);
+        }
+        let mut out = TableOut::default();
+        let result = area.show_viewport(ui, |ui, viewport| {
+            let (rect, resp) = ui.allocate_exact_size(
+                vec2(width, total as f32 * theme::ROW_HEIGHT),
+                Sense::click(),
+            );
+            let first = (viewport.min.y / theme::ROW_HEIGHT).floor().max(0.0) as usize;
+            let last = ((viewport.max.y / theme::ROW_HEIGHT).ceil() as usize + 1).min(total);
+            let n = last.saturating_sub(first);
+            self.cache.ensure_slots(n * 2);
+            lock(view).fill_rows(first, n, &mut self.rows);
+            if resp.clicked()
+                && let Some(pos) = resp.interact_pointer_pos()
+            {
+                let row = ((pos.y - rect.top()) / theme::ROW_HEIGHT).floor().max(0.0) as usize;
+                out.clicked = row
+                    .checked_sub(first)
+                    .and_then(|k| self.rows.get(k))
+                    .map(|r| r.seq);
+                if out.clicked.is_some() {
+                    self.selected = out.clicked;
                 }
-            });
+            }
+            let painter = ui.painter();
+            let g = Geometry::new(
+                rect.left() + theme::CELL_PAD,
+                rect.right() - theme::CELL_PAD,
+                cw,
+                &layout,
+            );
+            for (k, r) in self.rows.iter().enumerate() {
+                let y = rect.top() + (first + k) as f32 * theme::ROW_HEIGHT;
+                if self.selected == Some(r.seq) {
+                    let row_rect =
+                        Rect::from_min_size(pos2(rect.left(), y), vec2(width, theme::ROW_HEIGHT));
+                    painter.rect_filled(row_rect, 0.0, P.selected);
+                    painter.rect_filled(
+                        Rect::from_min_size(
+                            row_rect.min,
+                            vec2(theme::SELECTION_BAR_WIDTH, theme::ROW_HEIGHT),
+                        ),
+                        0.0,
+                        P.accent,
+                    );
+                }
+                let (slot, fresh) = self.cache.lookup(r);
+                let cells = self.cache.cells(slot);
+                let mut name_x = g.x(C_NAME);
+                for (c, cell) in cells.iter_mut().enumerate() {
+                    if fresh && !cell.text.is_empty() {
+                        // egui's own work, once per row (it takes the text by value).
+                        cell.galley = Some(painter.layout_no_wrap(
+                            cell.text.clone(),
+                            self.font.clone(),
+                            cell_color(c, r),
+                        ));
+                    }
+                    let Some(gal) = &cell.galley else { continue };
+                    let x = match c {
+                        C_NAME => name_x,
+                        C_DIR => {
+                            name_x = g.x(C_DIR) + gal.size().x;
+                            g.x(C_DIR)
+                        }
+                        _ => g.x(c),
+                    };
+                    painter.galley(
+                        pos2(x, y + (theme::ROW_HEIGHT - gal.size().y) / 2.0),
+                        Arc::clone(gal),
+                        cell_color(c, r),
+                    );
+                }
+            }
+        });
+        self.viewport_h = result.inner_rect.height();
+        out.at_bottom = result.state.clamped_offset().y + result.inner_rect.height()
+            >= result.content_size.y - theme::ROW_HEIGHT;
+        out
     }
 }
 
-/// Left edge of each column (the result column is right-aligned by the caller).
-fn column_xs(left: f32, char_w: f32, l: &Layout) -> [f32; COLS] {
-    let mut xs = [0.0; COLS];
-    let mut x = left;
-    for (c, slot) in xs.iter_mut().enumerate() {
-        *slot = x;
-        x += (f32::from(l.chars[c]) + 1.0) * char_w;
+/// Left edges of the columns.
+struct Geometry {
+    xs: [f32; COLS],
+}
+
+impl Geometry {
+    fn new(left: f32, right: f32, cw: f32, l: &Layout) -> Self {
+        let step = |c: usize| (f32::from(l.chars[c]) + 2.0) * cw;
+        let mut xs = [0.0; COLS];
+        xs[C_TIME] = left;
+        xs[C_PROC] = xs[C_TIME] + step(C_TIME);
+        xs[C_PID] = xs[C_PROC] + step(C_PROC);
+        xs[C_GLYPH] = xs[C_PID] + step(C_PID);
+        xs[C_OP] = xs[C_GLYPH] + 2.0 * cw;
+        xs[C_DIR] = xs[C_OP] + step(C_OP);
+        xs[C_NAME] = xs[C_DIR];
+        xs[C_RESULT] = right - f32::from(l.chars[C_RESULT]) * cw;
+        Geometry { xs }
     }
-    xs
+
+    fn x(&self, col: usize) -> f32 {
+        self.xs[col]
+    }
 }
 
 #[cfg(test)]
@@ -458,28 +569,56 @@ mod tests {
         let (i, fresh) = cache.lookup(&rows[7]);
         assert!(fresh);
         let c = cache.cells(i);
-        assert_eq!(c[C_PROC].text, "proc7.exe (1007)");
-        assert_eq!(c[C_KIND].text, "reg");
+        assert_eq!(c[C_PROC].text, "proc7.exe");
+        assert_eq!(c[C_PID].text, "1007");
+        assert_eq!(c[C_GLYPH].text, "●");
         assert_eq!(c[C_OP].text, "SetValue");
-        assert!(c[C_PATH].text.ends_with("file_000007.dat"));
-        assert_eq!(c[C_RESULT].text, "OBJECT_NAME_NOT_FOUND");
+        assert_eq!(c[C_NAME].text, "file_000007.dat");
+        assert!(c[C_DIR].text.starts_with("C:\\Users") && c[C_DIR].text.ends_with('\\'));
+        assert_eq!(c[C_RESULT].text, "✕ OBJECT_NAME_NOT_FOUND");
         assert_eq!(c[C_TIME].text.len(), 12);
     }
 
     #[test]
-    fn long_paths_are_ellipsized_to_the_column_and_a_layout_change_reformats() {
+    fn long_paths_keep_the_name_whole_and_ellipsize_the_directory() {
         let view = state(3);
         let mut rows = Vec::new();
         view.fill_rows(0, 3, &mut rows);
-        let mut cache: RowCache<()> = RowCache::new(8, Layout::for_width(80));
+        let mut cache: RowCache<()> = RowCache::new(8, Layout::for_width(120));
         let (i, _) = cache.lookup(&rows[0]);
-        let max = usize::from(Layout::for_width(80).chars[C_PATH]);
-        assert!(cache.cells(i)[C_PATH].text.contains('…'));
-        assert_eq!(cache.cells(i)[C_PATH].text.chars().count(), max);
-        cache.set_layout(Layout::for_width(300));
+        let max = Layout::for_width(120).path_chars();
+        let c = cache.cells(i);
+        assert_eq!(c[C_NAME].text, "file_000000.dat", "the name is never cut");
+        assert!(c[C_DIR].text.contains('…'));
+        assert_eq!(
+            c[C_DIR].text.chars().count() + c[C_NAME].text.chars().count(),
+            max
+        );
+        cache.set_layout(Layout::for_width(400));
         let (i, fresh) = cache.lookup(&rows[0]);
         assert!(fresh, "a new layout formats again");
-        assert!(!cache.cells(i)[C_PATH].text.contains('…'));
+        assert!(!cache.cells(i)[C_DIR].text.contains('…'));
+    }
+
+    #[test]
+    fn a_name_longer_than_the_column_is_ellipsized_and_unresolved_has_no_directory() {
+        let mut cells: [Cell<()>; COLS] = std::array::from_fn(|_| Cell {
+            text: String::new(),
+            galley: None,
+        });
+        push_path(&mut cells, "C:\\d\\a_very_long_file_name_indeed.txt", 12);
+        assert!(cells[C_DIR].text.is_empty());
+        assert_eq!(cells[C_NAME].text.chars().count(), 12);
+        assert!(cells[C_NAME].text.contains('…'));
+        let view = state(1);
+        let mut rows = Vec::new();
+        view.fill_rows(0, 1, &mut rows);
+        let mut r = rows[0].clone();
+        r.path = None;
+        let mut cache: RowCache<()> = RowCache::new(8, Layout::for_width(120));
+        let (i, _) = cache.lookup(&r);
+        assert_eq!(cache.cells(i)[C_NAME].text, "(unresolved)");
+        assert!(cache.cells(i)[C_DIR].text.is_empty());
     }
 
     /// Information, not a gate: what egui itself allocates for one frame of the table, with the
@@ -496,7 +635,9 @@ mod tests {
         };
         let frame = |table: &mut Table| {
             count(|| {
-                let mut out = ctx.run_ui(input(), |ui| table.show(ui, &shared));
+                let mut out = ctx.run_ui(input(), |ui| {
+                    table.show(ui, &shared);
+                });
                 out.textures_delta.clear();
             })
             .1
