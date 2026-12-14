@@ -433,3 +433,35 @@ adaptation to 0.38 (`App::ui`), slint needed none. **No pick is made here, as in
   The `--mem-log` memory breakdown (`etw_buffers`, `vm`) stays so a future occurrence can be attributed. Treat bursts of that size as able to use roughly 100-200 MB.
 - **Local time:** pretty mode and the TUI show local time of day (Windows time-zone API, daylight saving included); JSON `ts` and everything else stay UTC.
 - **GUI framework:** egui (eframe, glow backend). The slint spike was deleted; `spikes/egui-spike` is kept as a reference only.
+
+## 15. M7 S1: compact store and off-lock filter rebuild (2026-12-14; release, `crates/tracer-view/examples/store_bench.rs`)
+
+Machine: Ryzen 9 3900XT, Windows 11 build 26300. Input: a **real** 45 s trace captured with `spyglass -d 45` on this machine at ambient load (156,097 events, 3.5k events/s, 6,540 distinct paths; the trace itself is NOT committed: it holds this machine's paths).
+The bench replays it until 1,000,000 events are stored. Bytes per event come from a counting global allocator (live heap of the store only; RSS, fragmentation and the filter index are separate). Command:
+`cargo run --release -q -p tracer-view --example store_bench -- <trace.jsonl> 1000000 [unique]`, `BENCH_THREADS=1` for one thread. Medians of 4 timed rounds per query.
+
+Two modes, because path reuse decides the memory: **replay** (the captured trace, repeated: heavy path reuse, 6.5k distinct paths in 1M events: an optimistic mix) and **unique** (every event gets its own path: the worst case, 1M distinct paths; real captures sit in between).
+
+| 1,000,000 stored events | before (`Event` in a `VecDeque`) | after (packed 64-byte record, interned strings, byte-coded detail, 2048-event chunks) |
+|---|---|---|
+| bytes per event, replay | **908** (908 MB) | **106** (106 MB) |
+| bytes per event, unique paths | **1,001** (1,001 MB) | **260** (260 MB) |
+| push, replay / unique | 0.16 / 0.24 us per event | 0.43 / 1.03 us per event (2.3M / 1.0M events/s; the cost of interning) |
+
+Filter change on 1,000,000 stored events: time until the new index is visible (begin + lock-free rebuild + catch-up swap). The side-panel counts (top processes/paths) are a second background step that lands afterwards.
+
+| query | before (all under the lock, incl. side panel), replay / unique | after, 1 thread, replay / unique | after, 8 threads, replay / unique | of which under the lock (8 thr.) | side-panel counts land +(replay / unique) |
+|---|---|---|---|---|---|
+| `k:reg` | 109 / 140 ms | 7.0 / 7.1 ms | **2.5 / 2.9 ms** | 0.25 ms | 5.3 / 15.8 ms |
+| `chrome` (path substring) | 155 / 167 ms | 8.0 / **87.6 ms** | **3.0 / 12.8 ms** | 0.24 ms | 0.0 / 0.0 ms |
+| `p:svchost` | 97 / 114 ms | 7.6 / 7.9 ms | **2.5 / 2.7 ms** | 0.27 ms | 1.5 / 6.0 ms |
+| `!fail` | 152 / 206 ms | 6.6 / 7.0 ms | **2.4 / 2.9 ms** | 0.24 ms | 6.1 / 18.1 ms |
+| `windows path:system32` | 165 / 195 ms | 9.5 / **87.9 ms** | **3.1 / 12.7 ms** | 0.23 ms | 2.1 / 6.9 ms |
+| `zzzz-no-match` | 153 / 160 ms | 8.1 / **79.8 ms** | **3.1 / 11.8 ms** | 0.25 ms | 0.0 / 0.0 ms |
+
+- Single-thread first, as decided: it meets 50 ms everywhere except the unique-path worst case with a substring term (80-88 ms: each of the 1M distinct paths must be scanned; with reuse a substring test runs once per distinct string and is memoized by the string's address).
+  Only for that reason the rebuild now spreads the chunks over up to 8 threads (workers claim chunks; each has its own memo): 12-13 ms worst case. Decode/capture is never blocked: the lock is held 0.2-0.4 ms (begin + catch-up), not for the rebuild.
+- `fill_rows(50)` (the table's row accessor) at a random position: 3.8 us, **0 allocator calls** (strings are shared `Arc<str>`, the result label is inline). The terminal's `snapshot(50)` still allocates (150 calls, 14.8 us: it builds `String`s for ratatui).
+- Not measured here: RSS of a process holding 1M events (heap, allocator slack, the 4-byte-per-matching-event index are extra), anything about a window. Correctness is covered by tests that compare the index with a one-by-one run of the filter after pushes, evictions and cancellations during a rebuild.
+
+**Proposed GUI store budget (to be confirmed by the owner):** **150 MB**. At 106 bytes per event that keeps about 1.4M events; in the all-unique worst case (260 bytes) about 575k. Past the budget the oldest chunk (2048 events) is evicted and the status bar must show it (`evicted`). The 1M-events-in-150 MB goal holds for the replay mix, not for the unique worst case. The CLI/TUI default stays 32 MB.

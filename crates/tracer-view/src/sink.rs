@@ -19,6 +19,32 @@ pub fn lock(s: &Shared) -> MutexGuard<'_, ViewState> {
     s.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Applies a filter edit without blocking the caller or the decode thread: the lock is held only
+/// to start the edit, for the short catch-up that swaps the new index in, and to merge the side
+/// panel counts. `on_ready` runs (on the worker thread) after each of the two visible changes, so a
+/// renderer can ask for a repaint. Edits made while one is running supersede it.
+pub fn edit_filter_async(
+    shared: &Shared,
+    f: impl FnOnce(&mut crate::ViewFilter),
+    on_ready: impl Fn() + Send + 'static,
+) {
+    let Some(job) = lock(shared).begin_filter_edit(f) else {
+        return;
+    };
+    let shared = shared.clone();
+    std::thread::spawn(move || {
+        let Some(built) = job.run() else { return };
+        let agg_job = lock(&shared).finish_filter_edit(&job, built);
+        on_ready();
+        if let Some(a) = agg_job
+            && let Some(agg) = a.run()
+        {
+            lock(&shared).finish_agg(&a, agg);
+            on_ready();
+        }
+    });
+}
+
 const BATCH_EVENTS: usize = 512;
 const BATCH_AGE: Duration = Duration::from_millis(25);
 

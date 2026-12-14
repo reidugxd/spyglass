@@ -5,7 +5,7 @@
 
 ## 0. Current state (this repo copy is the only copy; read this first)
 
-M0-M6 are done and committed. M5.1 (memory bounds): **flat soak MET (60 min, 0.00 MB/min), 64 MB burst gate NOT met (88-96 MB against 82.5); ~100-150 MB outside the heap during a 2M events/s external burst is unexplained** (BENCHMARKS section 11). M6 (`spyglass --tui`, crates `tracer-view` + `tracer-tui`) is committed; the owner reviews it on a real console. M7 Step 0 (framework spike, `spikes/`, BENCHMARKS section 13) is DONE: **the owner chose egui (eframe, glow backend) on 2026-12-14**; the slint spike was deleted, `spikes/egui-spike` stays as a reference only; the rest of M7 is not started. Where this file still describes the plan, section 7 marks
+M0-M6 are done and committed. M5.1 (memory bounds): **flat soak MET (60 min, 0.00 MB/min), 64 MB burst gate NOT met (88-96 MB against 82.5); ~100-150 MB outside the heap during a 2M events/s external burst is unexplained** (BENCHMARKS section 11). M6 (`spyglass --tui`, crates `tracer-view` + `tracer-tui`) is committed; the owner reviews it on a real console. M7 Step 0 (framework spike, `spikes/`, BENCHMARKS section 13) is DONE: **the owner chose egui (eframe, glow backend) on 2026-12-14**; the slint spike was deleted, `spikes/egui-spike` stays as a reference only; M7 is in progress: **S1 (view layer: compact store, off-lock filter rebuild) is done, numbers in BENCHMARKS section 15**; S2-S7 follow the plan agreed on 2026-12-14 (S2 `tracer-capture` crate, S3 GUI skeleton, S4 table hot path, S5 features, S6 measurements, S7 acceptance + `/code-review`); the owner stops the work after S1 to review the numbers. Where this file still describes the plan, section 7 marks
 what was finished and where reality differed. Evidence, numbers and raw observations are in
 `docs/ETW-NOTES.md` (the source of truth for anything about ETW behaviour on this machine).
 
@@ -500,9 +500,10 @@ screen recordings (dark theme, clear colors).
 8. Status bar: session state, elevation, event counts, queue usage.
 
 *Windows specifics and pitfalls.*
-- Elevation: embed an application manifest with `requireAdministrator`, so it gets a UAC prompt on launch. Use the
-  manifest crate or approach that is current (check it, do not guess). If not elevated, show a clear message with a
-  "Restart as administrator" button instead of crashing.
+- Elevation (owner decision 2026-12-14): the manifest is **`asInvoker`**, not `requireAdministrator` (check the current way to
+  embed a manifest, do not guess). The window opens instantly without admin; `--synthetic`, `--preload` and (later) opening a
+  saved JSONL work unelevated. "Start capture" relaunches the GUI elevated (`ShellExecuteExW` with the `runas` verb) with a flag
+  that auto-starts the capture. If UAC is declined, say so clearly in the window and stay usable.
 - "Launch a program and trace it" is NOT in the MVP: an elevated GUI would start the child elevated, which changes its
   behaviour and is a security issue. It is in the backlog, to be launched non-elevated (e.g. via the shell's token)
   only if that can be done cleanly.
@@ -515,8 +516,25 @@ screen recordings (dark theme, clear colors).
 - 10 minutes at a normal desktop load: flat memory once warm, no UI stalls, 0 drops.
 - At 50k events/s, scrolling and filtering stay responsive.
 - Export matches the CLI's JSONL schema.
-- No leaked session after close, kill-from-taskbar or a debug panic.
+- No leaked session after a graceful close (window close button, taskbar "Close window") or a debug panic. A hard kill
+  ("End task", `taskkill /f`) skips every `Drop` and leaves the session running until the next start of spyglass or
+  spyglass-gui (stale-session recovery) or `spyglass --cleanup` (new command: stops `Spyglass-Trace` by name); document
+  this in the README. No watchdog process (owner decision 2026-12-14).
 - RAM and CPU are measured and reported in `docs/BENCHMARKS.md`.
+
+*Speed targets (added 2026-12-14; SPEED is the top priority of M7; release build, every number measured and
+written to `docs/BENCHMARKS.md`, none claimed otherwise):*
+- **Idle:** about 0 % CPU when paused or when no events arrive. Repaint only on new data or input, capped at 60 fps
+  (`request_repaint_after`); never repaint continuously.
+- **Window visible fast:** the first frame never waits for the ETW session or the process snapshot; both start in a
+  background thread and the UI shows a "starting..." state. Measure the time to the first frame and the time to the first event.
+- **Frame time:** p99 under 8 ms at 10k events/s, and smooth at 50k events/s.
+- **Filter change on 1M stored events applies in under 50 ms.** Filtering runs off the UI thread (in `tracer-view`)
+  and the UI shows the result when it is ready.
+- **No per-frame allocations in the table hot path:** only visible rows are formatted, and formatted cells are cached.
+- **RAM:** measure idle and with 1M events stored; set the GUI's target from the measured baseline, separately from the
+  CLI target (never tuned to fit a result).
+- **Looks good in a screen recording:** dark theme, the same colors as the TUI.
 
 *Backlog after M7:* launch-and-trace (non-elevated), saved filter presets, open a saved JSONL in the GUI, a
 Kernel-Network column, an installer (winget/MSI).

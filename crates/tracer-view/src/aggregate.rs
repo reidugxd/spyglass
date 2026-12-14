@@ -2,8 +2,9 @@
 //! Both maps are bounded; when full they drop the entries seen only once (then, if still full,
 //! everything), so the top lists are approximate on a very diverse capture.
 
-use std::collections::{HashMap, VecDeque};
-use tracer_engine::model::Event;
+use crate::filter::{PidMap, PtrMap};
+use std::collections::VecDeque;
+use std::sync::Arc;
 
 const MAX_PROCS: usize = 4_096;
 const MAX_PATHS: usize = 16_384;
@@ -14,20 +15,37 @@ pub struct TopEntry {
     pub count: u64,
 }
 
+fn key(a: &Arc<str>) -> usize {
+    Arc::as_ptr(a).cast::<u8>() as usize
+}
+
+/// Counts per process and per path. Strings must come from one interner (equal text, one `Arc`):
+/// the path map is keyed by the string's address, which makes counting a million events cheap.
 #[derive(Default)]
 pub struct Aggregates {
-    procs: HashMap<u32, (String, u64)>,
-    paths: HashMap<String, u64>,
+    procs: PidMap<(Option<Arc<str>>, u64)>,
+    paths: PtrMap<(Arc<str>, u64)>,
 }
 
 impl Aggregates {
-    pub fn add(&mut self, e: &Event) {
-        let name = e.process.as_deref().unwrap_or("?");
-        match self.procs.get_mut(&e.pid) {
-            Some((n, c)) => {
-                *c += 1;
-                if n != name {
-                    name.clone_into(n);
+    pub fn add(&mut self, pid: u32, process: Option<&Arc<str>>, path: Option<&Arc<str>>) {
+        self.bump_proc(pid, process, 1);
+        if let Some(p) = path {
+            self.bump_path(p, 1);
+        }
+    }
+
+    fn bump_proc(&mut self, pid: u32, name: Option<&Arc<str>>, n: u64) {
+        match self.procs.get_mut(&pid) {
+            Some((cur, c)) => {
+                *c += n;
+                let same = match (cur.as_ref(), name) {
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    (None, None) => true,
+                    _ => false,
+                };
+                if !same {
+                    cur.clone_from(&name.cloned());
                 }
             }
             None => {
@@ -37,22 +55,33 @@ impl Aggregates {
                         self.procs.clear();
                     }
                 }
-                self.procs.insert(e.pid, (name.to_owned(), 1));
+                self.procs.insert(pid, (name.cloned(), n));
             }
         }
-        if let Some(p) = e.path.as_deref() {
-            match self.paths.get_mut(p) {
-                Some(c) => *c += 1,
-                None => {
+    }
+
+    fn bump_path(&mut self, p: &Arc<str>, n: u64) {
+        match self.paths.get_mut(&key(p)) {
+            Some((_, c)) => *c += n,
+            None => {
+                if self.paths.len() >= MAX_PATHS {
+                    self.paths.retain(|_, (_, c)| *c > 1);
                     if self.paths.len() >= MAX_PATHS {
-                        self.paths.retain(|_, c| *c > 1);
-                        if self.paths.len() >= MAX_PATHS {
-                            self.paths.clear();
-                        }
+                        self.paths.clear();
                     }
-                    self.paths.insert(p.to_owned(), 1);
                 }
+                self.paths.insert(key(p), (p.clone(), n));
             }
+        }
+    }
+
+    /// Adds another set of counts (a background rebuild finishing while live events kept counting).
+    pub fn merge(&mut self, other: Aggregates) {
+        for (pid, (name, c)) in other.procs {
+            self.bump_proc(pid, name.as_ref(), c);
+        }
+        for (_, (p, c)) in other.paths {
+            self.bump_path(&p, c);
         }
     }
 
@@ -65,13 +94,17 @@ impl Aggregates {
         let mut v: Vec<_> = self
             .procs
             .iter()
-            .map(|(pid, (name, c))| (format!("{name} ({pid})"), *c))
+            .map(|(pid, (name, c))| (format!("{} ({pid})", name.as_deref().unwrap_or("?")), *c))
             .collect();
         top(&mut v, n)
     }
 
     pub fn top_paths(&self, n: usize) -> Vec<TopEntry> {
-        let mut v: Vec<_> = self.paths.iter().map(|(p, c)| (p.clone(), *c)).collect();
+        let mut v: Vec<_> = self
+            .paths
+            .values()
+            .map(|(p, c)| (p.to_string(), *c))
+            .collect();
         top(&mut v, n)
     }
 }
@@ -137,16 +170,23 @@ impl RateHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::packed::Interner;
     use crate::style::tests::ev;
-    use tracer_engine::model::{Kind, Op};
+    use tracer_engine::model::{Event, Kind, Op};
+
+    fn add(a: &mut Aggregates, i: &mut Interner, e: &Event) {
+        let p = e.process.as_deref().map(|s| i.intern(s));
+        let q = e.path.as_deref().map(|s| i.intern(s));
+        a.add(e.pid, p.as_ref(), q.as_ref());
+    }
 
     #[test]
     fn top_lists_are_sorted_and_bounded() {
-        let mut a = Aggregates::default();
+        let (mut a, mut i) = (Aggregates::default(), Interner::default());
         for _ in 0..3 {
-            a.add(&ev(Kind::File, Op::Read, "C:\\hot", None));
+            add(&mut a, &mut i, &ev(Kind::File, Op::Read, "C:\\hot", None));
         }
-        a.add(&ev(Kind::File, Op::Read, "C:\\cold", None));
+        add(&mut a, &mut i, &ev(Kind::File, Op::Read, "C:\\cold", None));
         let t = a.top_paths(5);
         assert_eq!(t[0].label, "C:\\hot");
         assert_eq!(t[0].count, 3);
@@ -157,11 +197,28 @@ mod tests {
 
     #[test]
     fn the_path_map_never_exceeds_its_cap() {
-        let mut a = Aggregates::default();
-        for i in 0..(MAX_PATHS * 2 + 10) {
-            a.add(&ev(Kind::File, Op::Read, &format!("C:\\f{i}"), None));
+        let (mut a, mut i) = (Aggregates::default(), Interner::default());
+        for n in 0..(MAX_PATHS * 2 + 10) {
+            add(
+                &mut a,
+                &mut i,
+                &ev(Kind::File, Op::Read, &format!("C:\\f{n}"), None),
+            );
         }
         assert!(a.paths.len() <= MAX_PATHS);
+    }
+
+    #[test]
+    fn merging_adds_counts() {
+        let mut i = Interner::default();
+        let (mut a, mut b) = (Aggregates::default(), Aggregates::default());
+        add(&mut a, &mut i, &ev(Kind::File, Op::Read, "C:\\x", None));
+        add(&mut b, &mut i, &ev(Kind::File, Op::Read, "C:\\x", None));
+        add(&mut b, &mut i, &ev(Kind::File, Op::Read, "C:\\y", None));
+        a.merge(b);
+        let t = a.top_paths(5);
+        assert_eq!((t[0].label.as_str(), t[0].count), ("C:\\x", 2));
+        assert_eq!(a.top_processes(1)[0].count, 3);
     }
 
     #[test]

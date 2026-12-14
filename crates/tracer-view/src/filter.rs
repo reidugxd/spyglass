@@ -5,8 +5,47 @@
 //! PID, `path:TEXT` (or a bare word) path substring, `k:file|reg|proc|image` kind, `op:Write`
 //! operation, `!fail` failures only. Matching is ASCII case-insensitive.
 
-use crate::style::{is_ok_open_key, succeeded};
-use tracer_engine::model::{Event, Kind};
+use crate::packed::EventView;
+use crate::style::is_ok_open_key;
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
+use tracer_engine::model::Kind;
+
+/// Hashes an interned string's address (already unique) with one multiplication.
+#[derive(Default)]
+pub struct PtrHasher(u64);
+
+impl Hasher for PtrHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 = (self.0 << 8 | u64::from(*b)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+    }
+    fn write_u32(&mut self, n: u32) {
+        let h = u64::from(n).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.0 = h ^ (h >> 29);
+    }
+    fn write_usize(&mut self, n: usize) {
+        // Allocations are 16-byte aligned: drop the always-zero low bits, then mix.
+        let h = ((n as u64) >> 4).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.0 = h ^ (h >> 29);
+    }
+}
+
+pub type PtrMap<V> = HashMap<usize, V, BuildHasherDefault<PtrHasher>>;
+pub type PidMap<V> = HashMap<u32, V, BuildHasherDefault<PtrHasher>>;
+
+/// Per-evaluation cache of string matches, keyed by the address of an interned string. The caller
+/// must keep every string it asks about alive while the memo is in use (a filter rebuild holds the
+/// chunks, which hold the `Arc<str>`s) and must not reuse a memo across filters.
+#[derive(Default)]
+pub struct Memo {
+    procs: PtrMap<u64>,
+    paths: PtrMap<bool>,
+}
 
 /// Which kinds are shown. `Network` is not produced yet and is always allowed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +79,8 @@ pub struct ViewFilter {
     /// The text typed in the filter box (kept so the box can be re-edited).
     pub text: String,
     procs: Vec<String>,
+    /// `procs[i]` parsed as a PID, when it is one.
+    proc_pids: Vec<Option<u32>>,
     paths: Vec<String>,
     ops: Vec<String>,
     query_kinds: Option<KindSet>,
@@ -56,6 +97,7 @@ impl Default for ViewFilter {
         ViewFilter {
             text: String::new(),
             procs: Vec::new(),
+            proc_pids: Vec::new(),
             paths: Vec::new(),
             ops: Vec::new(),
             query_kinds: None,
@@ -91,6 +133,7 @@ impl ViewFilter {
     pub fn set_query(&mut self, text: &str) {
         self.text = text.to_owned();
         self.procs.clear();
+        self.proc_pids.clear();
         self.paths.clear();
         self.ops.clear();
         self.query_kinds = None;
@@ -105,6 +148,7 @@ impl ViewFilter {
             {
                 // `p:\games` is a path on drive P:, not a process term.
                 if !v.is_empty() {
+                    self.proc_pids.push(v.parse::<u32>().ok());
                     self.procs.push(v.to_owned());
                 }
             } else if let Some(v) = lower.strip_prefix("op:") {
@@ -126,42 +170,86 @@ impl ViewFilter {
         }
     }
 
-    pub fn matches(&self, e: &Event) -> bool {
-        if !self.kinds.contains(e.kind) {
+    /// Convenience for one-off checks and tests (no memo).
+    pub fn matches<E: EventView>(&self, e: &E) -> bool {
+        self.matches_with(e, None)
+    }
+
+    /// Bit i set when the process name contains the i-th process term.
+    fn name_mask(&self, name: Option<&str>) -> u64 {
+        let Some(n) = name else { return 0 };
+        self.procs.iter().enumerate().fold(
+            0,
+            |m, (i, p)| if contains_ci(n, p) { m | 1 << i } else { m },
+        )
+    }
+
+    fn all_in_path(&self, path: Option<&str>) -> bool {
+        match path {
+            Some(x) => self.paths.iter().all(|p| contains_ci(x, p)),
+            None => false,
+        }
+    }
+
+    /// The matching rule. `memo`, when given, caches string tests per interned string, so a rebuild over a million
+    /// events tests each distinct path once, not once per event.
+    pub fn matches_with<E: EventView>(&self, e: &E, mut memo: Option<&mut Memo>) -> bool {
+        if !self.kinds.contains(e.kind()) {
             return false;
         }
         if let Some(q) = self.query_kinds
-            && !q.contains(e.kind)
+            && !q.contains(e.kind())
         {
             return false;
         }
-        if (self.failures_only || self.query_failures) && succeeded(e) {
+        if (self.failures_only || self.query_failures) && !e.failed() {
             return false;
         }
         if !self.show_ok_open_key && is_ok_open_key(e) {
             return false;
         }
-        for p in &self.procs {
-            let by_pid = p.parse::<u32>().is_ok_and(|pid| pid == e.pid);
-            let by_name = e.process.as_deref().is_some_and(|n| contains_ci(n, p));
-            if !(by_pid || by_name) {
-                return false;
+        if !self.procs.is_empty() {
+            let mask = match (e.process_key(), memo.as_deref_mut()) {
+                (Some(k), Some(m)) if self.procs.len() <= 64 => *m
+                    .procs
+                    .entry(k)
+                    .or_insert_with(|| self.name_mask(e.process())),
+                _ => self.name_mask(e.process()),
+            };
+            for (i, pid) in self.proc_pids.iter().enumerate() {
+                if mask >> i & 1 == 0 && *pid != Some(e.pid()) {
+                    return false;
+                }
             }
         }
         for o in &self.ops {
-            if !e.op.as_str().eq_ignore_ascii_case(o) {
+            if !e.op().as_str().eq_ignore_ascii_case(o) {
                 return false;
             }
         }
-        for p in &self.paths {
-            let in_path = e.path.as_deref().is_some_and(|x| contains_ci(x, p));
-            let in_old = e
-                .detail
-                .get("old_path")
-                .and_then(|v| v.as_str())
-                .is_some_and(|x| contains_ci(x, p));
-            if !(in_path || in_old) {
-                return false;
+        if !self.paths.is_empty() {
+            match e.old_path() {
+                // Renames and links: each term may match either path.
+                Some(old) => {
+                    for p in &self.paths {
+                        let in_path = e.path().is_some_and(|x| contains_ci(x, p));
+                        if !(in_path || contains_ci(old, p)) {
+                            return false;
+                        }
+                    }
+                }
+                None => {
+                    let ok = match (e.path_key(), memo) {
+                        (Some(k), Some(m)) => *m
+                            .paths
+                            .entry(k)
+                            .or_insert_with(|| self.all_in_path(e.path())),
+                        _ => self.all_in_path(e.path()),
+                    };
+                    if !ok {
+                        return false;
+                    }
+                }
             }
         }
         true

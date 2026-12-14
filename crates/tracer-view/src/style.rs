@@ -1,8 +1,7 @@
 //! Styling decisions as data: renderers map a [`Tint`] to their own colour type.
 
-use tracer_engine::model::{Event, Kind, Op};
-
-const SUCCESS: &str = "0x00000000";
+use crate::packed::{EventView, SUCCESS, StatusVal};
+use tracer_engine::model::{Kind, Op};
 
 /// A named colour. The terminal maps it to ANSI colours, the GUI to RGB.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,35 +47,35 @@ pub fn kind_label(k: Kind) -> &'static str {
 }
 
 /// `true` when the event carries no status or a successful one.
-pub fn succeeded(e: &Event) -> bool {
-    failure_label(e).is_none()
+pub fn succeeded<E: EventView>(e: &E) -> bool {
+    !e.failed()
 }
 
-/// Failure text for the result column (`OBJECT_NAME_NOT_FOUND`, `0xc0000123`, `no status`).
-pub fn failure_label(e: &Event) -> Option<String> {
-    let status = e.detail.get("status")?;
-    match status.as_str() {
-        None => Some("no status".to_owned()),
-        Some(SUCCESS) => None,
-        Some(code) => Some(
-            e.detail
-                .get("status_name")
-                .and_then(|n| n.as_str())
-                .unwrap_or(code)
-                .to_owned(),
-        ),
+/// Failure text for the result column (`OBJECT_NAME_NOT_FOUND`, `0xc0000123`, `no status`),
+/// borrowed from the event.
+pub fn failure_str<E: EventView + ?Sized>(e: &E) -> Option<&str> {
+    match e.status() {
+        StatusVal::Absent => None,
+        StatusVal::NotText => Some("no status"),
+        StatusVal::Text(SUCCESS) => None,
+        StatusVal::Text(code) => Some(e.status_name().unwrap_or(code)),
     }
 }
 
-/// Successful registry `OpenKey`: the noisiest event, hidden unless asked for.
-pub fn is_ok_open_key(e: &Event) -> bool {
-    e.kind == Kind::Registry && e.op == Op::OpenKey && succeeded(e)
+/// [`failure_str`] as an owned string.
+pub fn failure_label<E: EventView + ?Sized>(e: &E) -> Option<String> {
+    failure_str(e).map(str::to_owned)
 }
 
-pub fn severity(e: &Event) -> Severity {
-    if failure_label(e).is_some() {
+/// Successful registry `OpenKey`: the noisiest event, hidden unless asked for.
+pub fn is_ok_open_key<E: EventView>(e: &E) -> bool {
+    e.kind() == Kind::Registry && e.op() == Op::OpenKey && !e.failed()
+}
+
+pub fn severity<E: EventView>(e: &E) -> Severity {
+    if e.failed() {
         Severity::Failure
-    } else if e.unresolved {
+    } else if e.unresolved() {
         Severity::Unresolved
     } else {
         Severity::Normal
@@ -111,6 +110,7 @@ pub fn time_of_day(filetime: i64) -> String {
 pub(crate) mod tests {
     use super::*;
     use serde_json::{Map, json};
+    use tracer_engine::model::Event;
 
     pub(crate) fn ev(kind: Kind, op: Op, path: &str, status: Option<&str>) -> Event {
         let mut detail = Map::new();
