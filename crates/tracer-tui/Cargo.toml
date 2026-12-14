@@ -1,0 +1,15 @@
+[package]
+name = "tracer-tui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Terminal renderer (ratatui) over tracer-view: live stream, side panel, sparkline, filter box."
+
+[dependencies]
+tracer-view = { path = "../tracer-view" }
+tracer-engine = { path = "../tracer-engine" }
+ratatui = "0.30.2"
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -1,0 +1,11 @@
+[package]
+name = "tracer-view"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Shared view layer for the Spyglass front ends: event store, live filters, aggregates, scroll/pause state and styling data. No drawing."
+
+[dependencies]
+tracer-engine = { path = "../tracer-engine" }
+serde_json.workspace = true

@@ -368,3 +368,7 @@ Not done: a smaller default budget (a decision for the owner: 64 MB means "up to
 - Burst within budget + overhead at 64 MB: **NOT MET** (88.4-96.3 MB against 82.5); at 8 MB it was met. Overhead measured: 14.3-22.2 MB.
 - Unexplained: about 100-150 MB of private memory outside the heap during a 2M events/s external burst (11.2).
 - Heap compaction stays "unproven, harmless": longest compaction not recorded again; the plateau is flat with it on.
+
+## 12. M6 view layer (release, synthetic; `cargo test --release -p tracer-view throughput -- --ignored --nocapture`, 2026-12-14)
+2,000,000 events pushed into `ViewState` with a live two-term filter: **4.0M events/s (0.25 us each)**; `snapshot(50)` **5.4 us**; changing the filter (rebuild of the index and the aggregates over 160,717 stored events) **6.5 ms**.
+The TUI needs 10k events/s and 30 snapshots/s, so the view layer uses well under 1 % of a core at that rate. NOT measured: the terminal's own rendering cost on a real console, and RAM of `--tui` in a long run (the store is capped at 32 MB by default, so expect 32 MB + the usual 10-20 MB).

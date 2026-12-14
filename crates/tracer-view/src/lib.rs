@@ -1,0 +1,17 @@
+//! The view layer shared by the terminal UI (M6) and the desktop GUI (M7). It owns everything that
+//! is not drawing: a byte-budgeted event store, live filters, aggregates, pause/scroll state and the
+//! styling decisions as data. Renderers read [`Snapshot`]s at a fixed rate and never touch ETW.
+#![forbid(unsafe_code)]
+
+pub mod aggregate;
+pub mod filter;
+pub mod sink;
+pub mod state;
+pub mod status;
+pub mod store;
+pub mod style;
+
+pub use filter::{KindSet, ViewFilter};
+pub use sink::{Shared, ViewSink, lock, shared};
+pub use state::{Row, Snapshot, ViewConfig, ViewState};
+pub use status::Status;

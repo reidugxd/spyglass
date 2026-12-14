@@ -6,7 +6,7 @@ It uses only ETW (Event Tracing for Windows) real-time sessions: no kernel drive
 cannot block anything and Spyglass does not pretend otherwise.
 
 Status: **M5** done (processes, images, files and registry; filters applied before decoding; `--children`, `--path`, `--output`;
-measured in `docs/BENCHMARKS.md`). The live TUI ("reel view") is milestone M6. Project brief and current state: `CLAUDE.md`.
+measured in `docs/BENCHMARKS.md`); **M6** adds the live terminal view (`--tui`). Project brief and current state: `CLAUDE.md`.
 
 > **Demo:** _placeholder - record a short GIF of `spyglass -p notepad.exe -o file` in Windows Terminal and save it as `docs/demo.gif`.
 > [OBS Studio](https://obsproject.com/) (window capture, then convert) or [ScreenToGif](https://www.screentogif.com/) both work; keep it
@@ -32,6 +32,20 @@ cargo build --release
 - Exit codes: 0 ok, 1 error (also when the session is stopped by someone else, or an output write fails), 2 not elevated, 101 panic.
   Closing stdout (`| head`, `jq` exits) is a normal stop.
 - The ETW session (`Spyglass-Trace`) is always stopped on exit, Ctrl+C, console close and panic. `logman query -ets` shows nothing afterwards.
+
+## Live terminal view (`--tui`)
+
+```powershell
+.\target\release\spyglass.exe --tui                    # everything, live (elevated terminal)
+.\target\release\spyglass.exe --tui -p Discord.exe -o file,reg
+```
+
+A ratatui screen redrawn at 30 fps from snapshots (never once per event): a colored stream (process magenta, image blue, file green, registry yellow, failures red with their
+status name, unresolved paths dimmed), a side panel with events/s sparkline, top processes and top paths, and a status line (events, events/s, queue drops, ETW lost, queue use, RAM).
+Keys: `space` pause (capture continues), `/` filter box (live while typing: `p:name|pid`, `path:text` or a bare word, `k:file|reg|proc|image`, `op:Write`, `!fail`), `f` failures only,
+`o` successful OpenKey, `1-4` toggle kinds, arrows/PgUp/PgDn/Home/End scroll (End follows), `c` clear, `Tab` side panel, `?` help, `q` or Ctrl+C quit (the ETW session is stopped).
+The view keeps the last 32 MB of events (hidden `--tui-store <MB>`); the live filters work on that window, `-p/-o/--path` still filter at capture time. `cargo run -p tracer-tui --example preview`
+renders one frame as plain text without a terminal. All visual constants are in `crates/tracer-tui/src/theme.rs`.
 
 ## What it is compared with Procmon (honest)
 

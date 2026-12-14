@@ -17,6 +17,8 @@ mem-profile = []
 [dependencies]
 etw-core = { path = "../etw-core" }
 tracer-engine = { path = "../tracer-engine" }
+tracer-view = { path = "../tracer-view" }
+tracer-tui = { path = "../tracer-tui" }
 serde_json.workspace = true
 crossbeam-channel.workspace = true
 anyhow.workspace = true

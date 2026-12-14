@@ -5,7 +5,7 @@
 
 ## 0. Current state (this repo copy is the only copy; read this first)
 
-M0-M5 are done and committed. M5.1 (memory bounds) is committed as PARTIAL: **the flat-soak gate is NOT met and the 64 MB burst gate is UNTESTED** (its bullet below); M6 (the live TUI) is next. Where this file still describes the plan, section 7 marks
+M0-M6 are done and committed. M5.1 (memory bounds): **flat soak MET (60 min, 0.00 MB/min), 64 MB burst gate NOT met (88-96 MB against 82.5); ~100-150 MB outside the heap during a 2M events/s external burst is unexplained** (BENCHMARKS section 11). M6 (`spyglass --tui`, crates `tracer-view` + `tracer-tui`) is committed; the owner reviews it on a real console. M7 Step 0 (framework spike) follows. Where this file still describes the plan, section 7 marks
 what was finished and where reality differed. Evidence, numbers and raw observations are in
 `docs/ETW-NOTES.md` (the source of truth for anything about ETW behaviour on this machine).
 
@@ -72,6 +72,10 @@ Reality that differs from, or adds to, the original plan:
   bytes keep growing +0.16 MB/min from a source not yet identified, ETW buffers untested); burst within budget + overhead met at 8 MB (F = 8.4 MB), not testable at 64 MB.
   Heap compaction is unproven (idle hint only). *Next if resumed:* record the ETW session's `NumberOfBuffers`, run an interleaved compaction ON/OFF A/B, then commit.
   RAM at rest after the fixes: idle 13.0 MB at ~8.5k events/s ambient, 15.1 at 11.6k, 24 at 40k+; typical median 16.5 MB; the 15 MB target is unchanged.
+- **M6 (TUI):** `tracer-view` (no drawing; shared with M7): byte-budgeted `EventStore`, `ViewFilter` (query terms `p:` `path:` `k:` `op:` `!fail`), `Aggregates`, pause/scroll in `ViewState`, `Snapshot`, `ViewSink` (batches
+  decode-thread events into a `Mutex<ViewState>`), styling as data. `tracer-tui`: ratatui 0.30 renderer, `theme.rs` holds every visual constant, `input.rs` key handling (tested), `ui.rs` drawing (tested on a `TestBackend`).
+  `--tui` conflicts with `--json/--raw/--output` and needs a TTY. View layer: 4M events/s push, snapshot 5 us, filter rebuild 6.5 ms per 160k events. Not tested by Claude: a real console (no TTY available to the agent).
+- **M5.1 overnight (2026-12-14):** hidden `--debug-stall <SECS>` holds the decode thread so the 64 MB queue really fills; `bench.ps1 -Sections fill`; `bench\overnight.ps1`; `--mem-log` now has `etw_buffers` and `vm` (VirtualQuery + all heaps).
 - **Bench tooling:** `bench/bench.ps1` (elevated; sections cold, stress, burst, rest, build, soak) writes only scrubbed summaries to
   `bench/results/<date>/`; raw JSONL traces live in `%TEMP%\spyglass-bench`, are deleted after extraction and must NEVER be committed
   (`.gitignore` covers `bench/results/**/*.jsonl`). It stops spyglass through the hidden `--stop-file <FILE>` flag (no console tricks).
@@ -455,7 +459,7 @@ build step. Findings and open items: section 0. RAM is reported as two numbers a
 changed, what was found and what is still open. **Gate status: flat soak NOT met; 64 MB budget burst UNTESTED (never filled); burst within budget + overhead met at 8 MB only.**
 `/code-review medium` was run and its six findings are fixed.
 
-**M6 - Live TUI ("the reel view"): NEXT.** Two crates. Everything that is not drawing code goes into a new crate,
+**M6 - Live TUI ("the reel view"): DONE (owner review pending).** Two crates. Everything that is not drawing code goes into a new crate,
 `crates/tracer-view`, shared with the desktop GUI (M7):
 - a bounded event store (byte budget, like the queue);
 - live filters (process, ops, path substring, failures only);

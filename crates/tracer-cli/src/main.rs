@@ -19,12 +19,13 @@ use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tracer_engine::filter::{PathFilter, ProcFilter};
 use tracer_engine::model::Kind;
 use tracer_engine::pipeline::{Sink, Worker, WorkerConfig, WorkerStats, run};
 use tracer_engine::state::State;
+use tracer_view::{Status, ViewConfig, ViewSink, ViewState, shared};
 
 const SESSION_NAME: &str = "Spyglass-Trace";
 /// Default queue budget in MB (see `etw_core::queue`).
@@ -97,6 +98,15 @@ struct Cli {
     #[arg(long)]
     all: bool,
 
+    /// Live terminal view (ratatui): colored stream, top processes/paths, events/s sparkline,
+    /// pause/scroll, inline filter box. Press ? inside for the keys. Needs a terminal.
+    #[arg(long, conflicts_with_all = ["json", "raw", "output"])]
+    tui: bool,
+
+    /// Measurement aid: byte budget of the TUI's event store, in MB.
+    #[arg(long, hide = true, default_value_t = 32, value_name = "MB")]
+    tui_store: usize,
+
     /// Stop automatically after this many seconds.
     #[arg(short, long, value_name = "SECS")]
     duration: Option<u64>,
@@ -109,6 +119,11 @@ struct Cli {
     /// in MB of copied events in flight (beyond it events are dropped and counted).
     #[arg(long, hide = true, default_value_t = DEFAULT_QUEUE_MB, value_name = "MB", value_parser = parse_queue_mb)]
     channel_capacity: usize,
+
+    /// Measurement aid: the decode thread sleeps this many seconds before it takes its first
+    /// event, so real ETW traffic fills the queue up to its byte budget (the burst gate).
+    #[arg(long, hide = true, value_name = "SECS")]
+    debug_stall: Option<u64>,
 
     /// Measurement aid: stop gracefully (stats printed) as soon as this file exists. The benchmark
     /// scripts use it instead of injecting Ctrl+C into a hidden console.
@@ -280,6 +295,16 @@ fn run_cli() -> Result<ExitCode> {
         .seed(snapshot_processes().context("process snapshot")?);
 
     let stdout_is_tty = std::io::stdout().is_terminal();
+    if cli.tui && !stdout_is_tty {
+        anyhow::bail!("--tui needs a terminal on standard output (use --json for pipes)");
+    }
+    let view = cli.tui.then(|| {
+        shared(ViewState::new(ViewConfig {
+            store_bytes: cli.tui_store.saturating_mul(1024 * 1024),
+            ..ViewConfig::default()
+        }))
+    });
+    let queue_gauge = Arc::new(AtomicUsize::new(0));
     let snapshot_done = t_main.elapsed();
     let format = if cli.json || cli.output.is_some() || !stdout_is_tty {
         Format::Json
@@ -316,18 +341,35 @@ fn run_cli() -> Result<ExitCode> {
     let raw = cli.raw;
     let want_stats = cli.stats;
     let heap_compact = !cli.no_heap_compact;
+    let stall = cli.debug_stall.map(std::time::Duration::from_secs);
+    let view_for_decode = view.clone();
+    let gauge = Arc::clone(&queue_gauge);
+    let tui_mode = cli.tui;
     let decode = std::thread::Builder::new()
         .name("spyglass-decode".into())
         .spawn(move || -> (WorkerStats, u64, bool) {
+            if let Some(d) = stall {
+                std::thread::sleep(d);
+            }
             let mut worker = Worker::new(worker_cfg, state);
             worker.set_heap_compaction(heap_compact);
             match mem_log {
-                Some(mut log) => worker.set_monitor(move |t| log.log(t)),
+                Some(mut log) => worker.set_monitor(move |t| {
+                    gauge.store(t.queue_bytes, Ordering::Relaxed);
+                    log.log(t);
+                }),
+                None if tui_mode => worker.set_monitor(move |t| {
+                    gauge.store(t.queue_bytes, Ordering::Relaxed);
+                }),
                 // --stats names the busiest second: that needs the per-event attribution.
                 None if want_stats => worker.enable_attribution(),
                 None => {}
             }
-            let (mut sink, hidden, failed) = make_sink(out_file, format, style, raw);
+            let (mut sink, hidden, failed): (Box<dyn Sink>, Arc<AtomicU64>, Arc<AtomicBool>) =
+                match view_for_decode {
+                    Some(v) => (Box::new(ViewSink::new(v)), Arc::default(), Arc::default()),
+                    None => make_sink(out_file, format, style, raw),
+                };
             run(&rx, &mut worker, sink.as_mut());
             (
                 worker.stats,
@@ -338,10 +380,31 @@ fn run_cli() -> Result<ExitCode> {
         .context("spawning the decode thread")?;
 
     let deadline = cli.duration.map(|s| started + Duration::from_secs(s));
-    while !console::shutdown_requested()
-        && deadline.is_none_or(|d| Instant::now() < d)
-        && !cli.stop_file.as_deref().is_some_and(|f| f.exists())
-    {
+    if let Some(shared_view) = &view {
+        let counters = trace.counters();
+        let gauge = Arc::clone(&queue_gauge);
+        let budget = cli.channel_capacity.saturating_mul(1024 * 1024);
+        let status = move || Status {
+            session: SESSION_NAME.to_owned(),
+            drops: counters.snapshot().channel_drops,
+            etw_lost: etw_core::session::query_session_by_name(SESSION_NAME)
+                .ok()
+                .flatten()
+                .map_or(0, |e| u64::from(e.events_lost)),
+            queue_bytes: gauge.load(Ordering::Relaxed),
+            queue_budget: budget,
+            ram_mb: etw_core::winutil::memory_info()
+                .map_or(0.0, |m| m.working_set as f64 / (1024.0 * 1024.0)),
+        };
+        let result = tracer_tui::run(shared_view, status, || {
+            !console::shutdown_requested()
+                && deadline.is_none_or(|d| Instant::now() < d)
+                && !cli.stop_file.as_deref().is_some_and(|f| f.exists())
+                && !decode.is_finished()
+                && !trace.is_finished()
+        });
+        // The terminal is restored by now, so these messages are readable.
+        result.context("the terminal UI failed")?;
         if decode.is_finished() {
             anyhow::bail!("the decode thread stopped unexpectedly (see the panic message above)");
         }
@@ -350,7 +413,23 @@ fn run_cli() -> Result<ExitCode> {
                 "the ETW session '{SESSION_NAME}' was stopped by another process (a second spyglass or `logman stop`?)"
             );
         }
-        std::thread::sleep(Duration::from_millis(25));
+    } else {
+        while !console::shutdown_requested()
+            && deadline.is_none_or(|d| Instant::now() < d)
+            && !cli.stop_file.as_deref().is_some_and(|f| f.exists())
+        {
+            if decode.is_finished() {
+                anyhow::bail!(
+                    "the decode thread stopped unexpectedly (see the panic message above)"
+                );
+            }
+            if trace.is_finished() {
+                anyhow::bail!(
+                    "the ETW session '{SESSION_NAME}' was stopped by another process (a second spyglass or `logman stop`?)"
+                );
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
     }
 
     // Stop the session, then let the decode thread drain what is already queued: the channel
