@@ -1,6 +1,6 @@
 //! The look of the window, as data. Change a value here and no layout code needs to move.
 //!
-//! Direction: "a thermal camera for processes". Everything is quiet (cold-night surfaces, two text
+//! Direction: "a thermal camera for processes". Everything is quiet (black-navy surfaces, two text
 //! tones, small muted kind glyphs) except the thermal strip, which alone uses the heat ramp. Regions
 //! are separated by surface tone, never by borders, shadows, rounded corners or gradients. Colour
 //! semantics are shared with the terminal UI through [`tracer_view::style::Tint`]: the kind of an
@@ -19,7 +19,7 @@ const fn rgb(hex: u32) -> Color32 {
 
 /// Every colour of the window.
 pub struct Palette {
-    /// The cold-night base: the table and the window.
+    /// The black-navy base: the table and the window.
     pub base: Color32,
     /// Raised surfaces: bars, the thermal strip's lanes, the drawer, buttons.
     pub raised: Color32,
@@ -46,24 +46,24 @@ pub struct Palette {
 }
 
 pub const P: Palette = Palette {
-    base: rgb(0x120E24),
-    raised: rgb(0x1E1838),
-    selected: rgb(0x221B40),
-    control: rgb(0x2A2350),
-    control_hover: rgb(0x352D63),
-    control_active: rgb(0x40377A),
-    text: rgb(0xD9D4E8),
-    secondary: rgb(0x8A84A3),
+    base: rgb(0x0A1020),
+    raised: rgb(0x111A2E),
+    selected: rgb(0x18243D),
+    control: rgb(0x1D2B49),
+    control_hover: rgb(0x27395E),
+    control_active: rgb(0x314670),
+    text: rgb(0xDCE3F0),
+    secondary: rgb(0x8B97AD),
     accent: rgb(0x9CB4FF),
     fail: rgb(0xFF6B70),
-    process: rgb(0x8FB4F0),
-    image: rgb(0x5CC9BE),
-    file: rgb(0x86C795),
+    process: rgb(0x8FD8F0),
+    image: rgb(0x5CC9A5),
+    file: rgb(0x86C78E),
     registry: rgb(0xA8CF8A),
     network: rgb(0x8BB8C2),
     ramp: [
-        rgb(0x2B1B5E),
-        rgb(0x7A1FA2),
+        rgb(0x1B2A5C),
+        rgb(0x5B2A9E),
         rgb(0xE0457B),
         rgb(0xFF8A3D),
         rgb(0xFFE08A),
@@ -253,11 +253,11 @@ mod tests {
 
     #[test]
     fn the_spec_colours_are_what_was_asked_for() {
-        assert_eq!(P.base, Color32::from_rgb(0x12, 0x0E, 0x24));
-        assert_eq!(P.raised, Color32::from_rgb(0x1E, 0x18, 0x38));
-        assert_eq!(P.text, Color32::from_rgb(0xD9, 0xD4, 0xE8));
-        assert_eq!(P.secondary, Color32::from_rgb(0x8A, 0x84, 0xA3));
-        let ramp = [0x2B1B5E, 0x7A1FA2, 0xE0457B, 0xFF8A3D, 0xFFE08A, 0xFFFFFF];
+        assert_eq!(P.base, Color32::from_rgb(0x0A, 0x10, 0x20));
+        assert_eq!(P.raised, Color32::from_rgb(0x11, 0x1A, 0x2E));
+        assert_eq!(P.text, Color32::from_rgb(0xDC, 0xE3, 0xF0));
+        assert_eq!(P.secondary, Color32::from_rgb(0x8B, 0x97, 0xAD));
+        let ramp = [0x1B2A5C, 0x5B2A9E, 0xE0457B, 0xFF8A3D, 0xFFE08A, 0xFFFFFF];
         for (c, h) in P.ramp.iter().zip(ramp) {
             assert_eq!(*c, rgb(h));
         }
