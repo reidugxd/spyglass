@@ -24,7 +24,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tracer_engine::filter::{PathFilter, ProcFilter};
 use tracer_engine::model::Kind;
-use tracer_engine::pipeline::{Sink, Worker, WorkerConfig, WorkerStats, run};
+use tracer_engine::pipeline::{ScopeUpdates, Sink, Worker, WorkerConfig, WorkerStats, run};
 use tracer_engine::state::State;
 
 /// Every Spyglass session is called `Spyglass-Trace-<pid>`: one session per process, so a second
@@ -183,6 +183,7 @@ pub struct Capture<T: Send + 'static = ()> {
     decode: Option<JoinHandle<(WorkerStats, T)>>,
     counters: Arc<Counters>,
     session: String,
+    scope: Arc<ScopeUpdates>,
     pub timings: StartTimings,
 }
 
@@ -250,6 +251,8 @@ impl<T: Send + 'static> Capture<T> {
             kinds,
         };
         let heap_compaction = cfg.heap_compaction;
+        let scope = Arc::new(ScopeUpdates::default());
+        let thread_scope = Arc::clone(&scope);
         let thread_counters = Arc::clone(&counters);
         let decode = std::thread::Builder::new()
             .name("spyglass-decode".into())
@@ -259,6 +262,7 @@ impl<T: Send + 'static> Capture<T> {
                 }
                 let mut worker = Worker::new(worker_cfg, state);
                 worker.set_heap_compaction(heap_compaction);
+                worker.set_scope_updates(thread_scope);
                 if let Some(tune) = hooks.tune_worker {
                     tune(&mut worker, thread_counters);
                 }
@@ -273,6 +277,7 @@ impl<T: Send + 'static> Capture<T> {
             decode: Some(decode),
             counters,
             session: name,
+            scope,
             timings: StartTimings {
                 started,
                 session_ready,
@@ -284,6 +289,13 @@ impl<T: Send + 'static> Capture<T> {
     /// The ETW session this capture runs (`Spyglass-Trace-<pid>`).
     pub fn session_name(&self) -> &str {
         &self.session
+    }
+
+    /// Changes which processes are captured, without restarting anything: the session keeps
+    /// running and the decode thread applies the new selection between two events, so no event
+    /// is missed in a gap. Events of a process that was not selected before are seen from now on.
+    pub fn set_procs(&self, procs: ProcFilter, children: bool) {
+        self.scope.set(procs, children);
     }
 
     /// ETW-side and queue counters of the running session (cheap, lock-free).
@@ -501,5 +513,119 @@ mod tests {
         assert_eq!(r.stopped.len(), 1);
         assert_eq!(r.stopped[0].name, dead);
         assert!(cleanup_stale().unwrap().stopped.is_empty());
+    }
+
+    /// Needs an elevated shell: `cargo test -p tracer-capture -- --ignored`.
+    /// Two copies of cmd.exe under different names keep reading a file; the selection switches
+    /// from one to the other while ONE session keeps running (same name, never restarted).
+    #[test]
+    #[ignore]
+    fn the_selection_changes_on_a_running_capture_without_a_restart() {
+        use std::collections::BTreeSet;
+        use std::process::Command;
+        use std::sync::Mutex;
+        use tracer_engine::pipeline::Output;
+
+        struct Seen(Arc<Mutex<Vec<(Instant, String)>>>);
+        impl Sink for Seen {
+            fn emit(&mut self, out: Output) {
+                if let Output::Event(e) = out
+                    && e.kind == Kind::File
+                    && let Some(p) = e.process
+                {
+                    self.0.lock().unwrap().push((Instant::now(), p));
+                }
+            }
+            fn idle(&mut self) {}
+        }
+
+        let dir = std::env::temp_dir().join(format!("spyglass-scope-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cmd =
+            std::env::var("ComSpec").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into());
+        // Started through PowerShell with a hidden console, which is how a normal program runs
+        // (a child that inherits the test harness' handles produced no file events here).
+        let spawn = |name: &str| {
+            let exe = dir.join(name);
+            std::fs::copy(&cmd, &exe).unwrap();
+            Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-Command",
+                    &format!(
+                        "Start-Process '{}' -ArgumentList '/c for /l %i in (1,1,200000) do @type %windir%\\win.ini >nul' -WindowStyle Hidden",
+                        exe.display()
+                    ),
+                ])
+                .status()
+                .unwrap();
+        };
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let mut cap: Capture = Capture::start(
+            CaptureConfig {
+                ops: vec![OpKind::File],
+                procs: ProcFilter::new(&["spyglass-scope-a.exe"]),
+                ..CaptureConfig::default()
+            },
+            Hooks::default(),
+            move || (Box::new(Seen(sink)), ()),
+        )
+        .unwrap();
+        let session = cap.session_name().to_owned();
+        spawn("spyglass-scope-a.exe");
+        spawn("spyglass-scope-b.exe");
+
+        std::thread::sleep(Duration::from_secs(4));
+        let switched = Instant::now();
+        cap.set_procs(ProcFilter::new(&["spyglass-scope-b.exe"]), false);
+        std::thread::sleep(Duration::from_secs(5));
+        let still_running = !cap.session_ended() && !cap.decode_ended();
+        let same_session = query_session_by_name(&session).unwrap().is_some();
+        let _ = cap.stop();
+        for name in ["spyglass-scope-a.exe", "spyglass-scope-b.exe"] {
+            let _ = Command::new("taskkill").args(["/F", "/IM", name]).output();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let seen = seen.lock().unwrap();
+        let mut names: std::collections::BTreeMap<String, usize> = Default::default();
+        for (_, p) in seen.iter() {
+            *names.entry(p.clone()).or_default() += 1;
+        }
+        let mut top: Vec<_> = names.into_iter().collect();
+        top.sort_by_key(|x| std::cmp::Reverse(x.1));
+        eprintln!(
+            "events seen: {}; cmd-like: {:?}",
+            seen.len(),
+            top.iter()
+                .filter(|(n, _)| {
+                    let n = n.to_lowercase();
+                    n.contains("cmd") || n.contains("spy") || n.contains("scope")
+                })
+                .collect::<Vec<_>>()
+        );
+        let before: BTreeSet<_> = seen
+            .iter()
+            .filter(|(t, _)| *t < switched)
+            .map(|(_, p)| p.to_lowercase())
+            .collect();
+        // ETW delivers about a second late: judge events well after the switch.
+        let after: BTreeSet<_> = seen
+            .iter()
+            .filter(|(t, _)| *t > switched + Duration::from_secs(2))
+            .map(|(_, p)| p.to_lowercase())
+            .collect();
+        assert!(still_running && same_session, "one session kept running");
+        assert_eq!(
+            before,
+            BTreeSet::from(["spyglass-scope-a.exe".to_owned()]),
+            "{before:?}"
+        );
+        assert_eq!(
+            after,
+            BTreeSet::from(["spyglass-scope-b.exe".to_owned()]),
+            "{after:?}"
+        );
     }
 }

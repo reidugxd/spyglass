@@ -93,6 +93,8 @@ pub struct ViewFilter {
     /// Paging I/O (the memory manager's reads and writes of pages) is shown. On by default so the
     /// terminal view is unchanged; the window turns it off.
     pub show_paging: bool,
+    /// Hide every row whose path could not be resolved (a file or key opened before the trace).
+    pub hide_unresolved: bool,
 }
 
 impl Default for ViewFilter {
@@ -109,6 +111,7 @@ impl Default for ViewFilter {
             failures_only: false,
             show_ok_open_key: false,
             show_paging: true,
+            hide_unresolved: false,
         }
     }
 }
@@ -213,6 +216,9 @@ impl ViewFilter {
             return false;
         }
         if !self.show_paging && e.paging() {
+            return false;
+        }
+        if self.hide_unresolved && e.unresolved() {
             return false;
         }
         if !self.procs.is_empty() {
@@ -353,6 +359,18 @@ mod tests {
         assert!(f.matches(&paging), "shown by default");
         f.show_paging = false;
         assert!(!f.matches(&paging) && f.matches(&plain));
+    }
+
+    #[test]
+    fn unresolved_rows_can_be_hidden() {
+        let mut u = ev(Kind::File, Op::Write, "C:\\a", None);
+        u.unresolved = true;
+        u.path = None;
+        let known = ev(Kind::File, Op::Write, "C:\\a", None);
+        let mut f = ViewFilter::default();
+        assert!(f.matches(&u) && f.matches(&known), "shown by default");
+        f.hide_unresolved = true;
+        assert!(!f.matches(&u) && f.matches(&known));
     }
 
     #[test]

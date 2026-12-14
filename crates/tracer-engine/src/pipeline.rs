@@ -15,6 +15,8 @@ use etw_core::tdh::{CacheStats, Decoded, SchemaCache, decode_properties};
 use etw_core::time::filetime_to_rfc3339;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// A decoded event as TDH sees it, for `--raw` debugging.
@@ -177,6 +179,7 @@ type Monitor = Box<dyn FnMut(&Tick<'_>) + Send>;
 pub struct Worker {
     cfg: WorkerConfig,
     scope: ProcessScope,
+    scope_updates: Option<Arc<ScopeUpdates>>,
     cache: SchemaCache,
     pub state: State,
     pub stats: WorkerStats,
@@ -209,7 +212,57 @@ impl WorkerStats {
     }
 }
 
+/// A new process selection for a running worker, set from another thread and applied between two
+/// events: changing what is watched needs no restart of the ETW session and loses nothing.
+#[derive(Default)]
+pub struct ScopeUpdates {
+    dirty: AtomicBool,
+    pending: Mutex<Option<(ProcFilter, bool)>>,
+}
+
+impl ScopeUpdates {
+    /// Selects `filter` (and with `children`, its descendants) from the next event on.
+    pub fn set(&self, filter: ProcFilter, children: bool) {
+        *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some((filter, children));
+        self.dirty.store(true, Ordering::Release);
+    }
+
+    fn take(&self) -> Option<(ProcFilter, bool)> {
+        if !self.dirty.swap(false, Ordering::Acquire) {
+            return None;
+        }
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+}
+
 impl Worker {
+    /// Replaces the process selection now: rebuilt from the worker's own process table (kept
+    /// current by the Kernel-Process events and the startup snapshot), so processes that are already
+    /// running are selected at once. Files and keys a newly selected process opened BEFORE this
+    /// moment were not learned (the tables learn only from selected processes) and show as
+    /// unresolved, as for any process that started before the trace.
+    pub fn set_scope(&mut self, filter: ProcFilter, children: bool) {
+        self.cfg.filter = filter.clone();
+        self.cfg.children = children;
+        self.scope = ProcessScope::new(filter, children);
+        self.scope.seed(&self.state.processes);
+    }
+
+    /// Lets another thread change the selection while the worker runs (see [`ScopeUpdates`]).
+    pub fn set_scope_updates(&mut self, updates: Arc<ScopeUpdates>) {
+        self.scope_updates = Some(updates);
+    }
+
+    /// Applies a pending selection change, if any. Cheap: one atomic load when there is none.
+    pub fn apply_scope_updates(&mut self) {
+        if let Some((filter, children)) = self.scope_updates.as_ref().and_then(|u| u.take()) {
+            self.set_scope(filter, children);
+        }
+    }
+
     pub fn new(cfg: WorkerConfig, state: State) -> Self {
         let mut scope = ProcessScope::new(cfg.filter.clone(), cfg.children);
         scope.seed(&state.processes);
@@ -223,6 +276,7 @@ impl Worker {
             monitor: None,
             created: Instant::now(),
             heap_compaction: false,
+            scope_updates: None,
         }
     }
 
@@ -546,6 +600,7 @@ fn raw_record(
 pub fn run(rx: &EventReceiver, worker: &mut Worker, sink: &mut dyn Sink) {
     let mut last_purge = Instant::now();
     loop {
+        worker.apply_scope_updates();
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(ev) => {
                 worker.stats.first_event_at.get_or_insert_with(Instant::now);

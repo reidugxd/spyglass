@@ -75,13 +75,22 @@ fn number(n: u64) -> String {
 }
 
 impl App {
-    pub fn new(engine: Arc<Engine>, minimize_first: bool, legend_open: bool) -> Self {
+    pub fn new(
+        engine: Arc<Engine>,
+        minimize_first: bool,
+        legend_open: bool,
+        strip_detail: bool,
+    ) -> Self {
         App {
             engine,
             frames: 0,
             minimize_first,
             table: Table::new(),
-            strip: Strip::new(),
+            strip: {
+                let mut s = Strip::new();
+                s.detail = strip_detail;
+                s
+            },
             frozen_now: None,
             details_open: false,
             details_seq: None,
@@ -231,10 +240,16 @@ impl App {
     // ---- filter row ------------------------------------------------------------------------
 
     fn filter_row(&mut self, ui: &mut egui::Ui) {
-        let (kinds, failures_only, show_ok, show_paging) = {
+        let (kinds, failures_only, show_ok, show_paging, hide_unresolved) = {
             let g = lock(&self.engine.shared);
             let f = g.filter();
-            (f.kinds, f.failures_only, f.show_ok_open_key, f.show_paging)
+            (
+                f.kinds,
+                f.failures_only,
+                f.show_ok_open_key,
+                f.show_paging,
+                f.hide_unresolved,
+            )
         };
         ui.horizontal(|ui| {
             for (kind, name) in KINDS {
@@ -281,7 +296,7 @@ impl App {
             let edit = ui.add(
                 TextEdit::singleline(&mut self.query_text)
                     .hint_text("Path contains")
-                    .desired_width(300.0)
+                    .desired_width(240.0)
                     .font(theme::mono_font()),
             );
             if edit.changed() {
@@ -296,11 +311,35 @@ impl App {
             if toggle(ui, failures_only, label) {
                 self.engine.set_failures_only(!failures_only);
             }
-            if toggle(ui, show_ok, "Successful key opens") {
-                self.engine.set_show_ok_open_key(!show_ok);
+            // The secondary switches sit in the row when it is wide enough; otherwise they move
+            // into one menu so nothing collides with the buttons on the right.
+            let switches = [
+                ("Successful key opens", show_ok),
+                ("Show paging I/O", show_paging),
+                ("Hide unresolved", hide_unresolved),
+            ];
+            let mut flipped = None;
+            if ui.available_width() >= 625.0 {
+                for (i, (name, on)) in switches.iter().enumerate() {
+                    if toggle(ui, *on, *name) {
+                        flipped = Some(i);
+                    }
+                }
+            } else {
+                ui.menu_button("More filters", |ui| {
+                    for (i, (name, on)) in switches.iter().enumerate() {
+                        let mut v = *on;
+                        if ui.checkbox(&mut v, *name).changed() {
+                            flipped = Some(i);
+                        }
+                    }
+                });
             }
-            if toggle(ui, show_paging, "Show paging I/O") {
-                self.engine.set_show_paging(!show_paging);
+            match flipped {
+                Some(0) => self.engine.set_show_ok_open_key(!show_ok),
+                Some(1) => self.engine.set_show_paging(!show_paging),
+                Some(2) => self.engine.set_hide_unresolved(!hide_unresolved),
+                _ => {}
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

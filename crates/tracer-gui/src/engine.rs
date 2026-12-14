@@ -303,8 +303,10 @@ impl Engine {
         self.refilter();
     }
 
-    /// Changes the monitored targets (process names or PIDs). A running capture restarts with the
-    /// new process filter: events in the short gap are not seen.
+    /// Changes the monitored targets (process names or PIDs). A running capture keeps running: the
+    /// decode thread switches to the new selection between two events, so there is no gap. Files and
+    /// keys a newly added target opened BEFORE this moment are unresolved, as for any process that
+    /// started before the trace.
     pub fn set_targets(self: &Arc<Self>, targets: Vec<String>) {
         if let Ok(mut t) = self.targets.lock() {
             if *t == targets {
@@ -316,14 +318,10 @@ impl Engine {
             c.procs = ProcFilter::new(&targets);
         }
         self.apply_targets(&targets);
-        if matches!(self.phase(), Phase::Running | Phase::Starting) {
-            let me = Arc::clone(self);
-            let _ = std::thread::Builder::new()
-                .name("capture-restart".into())
-                .spawn(move || {
-                    me.stop_capture(true);
-                    me.start_capture();
-                });
+        if let Ok(g) = self.capture.lock()
+            && let Some(c) = g.as_ref()
+        {
+            c.set_procs(ProcFilter::new(&targets), false);
         }
     }
 
@@ -352,6 +350,15 @@ impl Engine {
         edit_filter_async(
             &self.shared,
             |f| f.failures_only = on,
+            move || repaint.request(),
+        );
+    }
+
+    pub fn set_hide_unresolved(&self, on: bool) {
+        let repaint = Arc::clone(&self.repaint);
+        edit_filter_async(
+            &self.shared,
+            |f| f.hide_unresolved = on,
             move || repaint.request(),
         );
     }
@@ -427,6 +434,9 @@ impl Engine {
                         let began =
                             now_filetime() - (c.timings.started.elapsed().as_nanos() / 100) as i64;
                         lock(&me.shared).mark_recording(began);
+                        // The targets may have changed while the session was being set up.
+                        let current = me.targets.lock().map(|t| t.clone()).unwrap_or_default();
+                        c.set_procs(ProcFilter::new(&current), false);
                         if let Ok(mut g) = me.capture.lock() {
                             *g = Some(c);
                         }

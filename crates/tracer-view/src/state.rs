@@ -355,6 +355,8 @@ pub struct ViewState {
     edit_token: Arc<AtomicU64>,
     agg_token: Arc<AtomicU64>,
     index_pending: bool,
+    /// The filter of the newest edit while its rebuild is still running (`None` otherwise).
+    requested: Option<ViewFilter>,
 }
 
 impl ViewState {
@@ -378,6 +380,7 @@ impl ViewState {
             edit_token: Arc::new(AtomicU64::new(0)),
             agg_token: Arc::new(AtomicU64::new(0)),
             index_pending: false,
+            requested: None,
         }
     }
 
@@ -477,14 +480,19 @@ impl ViewState {
     /// Capture goes on meanwhile and the old filter stays in force until
     /// [`ViewState::finish_filter_edit`].
     pub fn begin_filter_edit(&mut self, f: impl FnOnce(&mut ViewFilter)) -> Option<FilterJob> {
-        let mut next = self.filter.clone();
+        // Build on the latest REQUEST (a rebuild may still be running for it), not on what is applied
+        // yet: otherwise a second quick edit would silently drop the first.
+        let base = self.requested.as_ref().unwrap_or(&self.filter);
+        let mut next = base.clone();
         f(&mut next);
+        if next == *base {
+            return None;
+        }
         if next == self.filter {
-            if self.index_pending {
-                // Edited back to what is applied: the pending rebuild is obsolete.
-                self.edit_token.fetch_add(1, Relaxed);
-                self.index_pending = false;
-            }
+            // Edited back to what is applied: whatever is pending is obsolete.
+            self.edit_token.fetch_add(1, Relaxed);
+            self.index_pending = false;
+            self.requested = None;
             return None;
         }
         if let Some(range) = self.store.seal_now() {
@@ -495,6 +503,7 @@ impl ViewState {
         }
         let token = self.edit_token.fetch_add(1, Relaxed) + 1;
         self.index_pending = true;
+        self.requested = Some(next.clone());
         Some(FilterJob {
             token,
             cancel: self.edit_token.clone(),
@@ -512,6 +521,7 @@ impl ViewState {
             return None;
         }
         self.index_pending = false;
+        self.requested = None;
         let first = self.store.first_seq();
         let mut idx: VecDeque<ChunkIdx> = built.into();
         while idx.front().is_some_and(|c| c.first_seq < first) {
@@ -613,6 +623,7 @@ impl ViewState {
         self.edit_token.fetch_add(1, Relaxed);
         self.agg_token.fetch_add(1, Relaxed);
         self.index_pending = false;
+        self.requested = None;
         self.bump();
     }
 
@@ -1034,6 +1045,45 @@ mod tests {
             assert_eq!(a.top_paths, b.top_paths, "{query}");
             assert_eq!(a.top_processes, b.top_processes, "{query}");
         }
+    }
+
+    #[test]
+    fn edits_made_while_a_rebuild_is_pending_build_on_each_other() {
+        // A query is requested, and before its rebuild finishes a toggle is requested: the result
+        // must have both (the second edit starts from the latest REQUEST, not the applied filter).
+        let mut s = small();
+        mixed(&mut s, 0, 2_000);
+        let first = s.begin_filter_edit(|f| f.set_query("dir1")).unwrap();
+        let second = s.begin_filter_edit(|f| f.failures_only = true).unwrap();
+        assert!(first.run().is_none(), "the older job is superseded");
+        let built = second.run().unwrap();
+        s.finish_filter_edit(&second, built).unwrap();
+        assert_eq!(s.filter().text, "dir1", "the earlier edit was not lost");
+        assert!(s.filter().failures_only);
+        assert_eq!(rows_of(&mut s), expected(&s));
+        assert!(!rows_of(&mut s).is_empty());
+    }
+
+    #[test]
+    fn editing_back_to_the_applied_filter_still_cancels_after_chained_edits() {
+        let mut s = small();
+        mixed(&mut s, 0, 500);
+        let a = s.begin_filter_edit(|f| f.set_query("dir1")).unwrap();
+        let b = s.begin_filter_edit(|f| f.failures_only = true).unwrap();
+        // Undo both: the requested filter equals the applied one again.
+        assert!(
+            s.begin_filter_edit(|f| f.failures_only = false).is_some(),
+            "still differs: the query"
+        );
+        assert!(
+            s.begin_filter_edit(|f| f.set_query("")).is_none(),
+            "equal to the applied filter: nothing to do"
+        );
+        assert!(
+            a.run().is_none() && b.run().is_none(),
+            "everything pending was cancelled"
+        );
+        assert!(s.filter().text.is_empty() && !s.filter().failures_only);
     }
 
     #[test]

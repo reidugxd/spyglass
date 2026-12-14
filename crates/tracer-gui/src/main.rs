@@ -77,6 +77,10 @@ struct Args {
     #[arg(long, hide = true)]
     paused: bool,
 
+    /// Start with the thermal strip in Detail mode (each 250 ms cell's own rate).
+    #[arg(long, hide = true)]
+    strip_detail: bool,
+
     /// Open the icon legend at start (handy for screenshots).
     #[arg(long, hide = true)]
     legend: bool,
@@ -160,6 +164,7 @@ fn main() -> eframe::Result {
 
     let minimized = args.minimized;
     let legend = args.legend;
+    let strip_detail = args.strip_detail;
     let quit_after = args.quit_after.map(Duration::from_secs);
     let viewport = eframe::egui::ViewportBuilder::default()
         .with_title("Spyglass")
@@ -185,7 +190,12 @@ fn main() -> eframe::Result {
                     ctx.request_repaint();
                 });
             }
-            Ok(Box::new(app::App::new(app_engine, minimized, legend)))
+            Ok(Box::new(app::App::new(
+                app_engine,
+                minimized,
+                legend,
+                strip_detail,
+            )))
         }),
     )?;
     engine.shutdown();

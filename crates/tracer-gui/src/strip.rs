@@ -35,6 +35,8 @@ pub struct Strip {
     recorded: Vec<bool>,
     /// The moment the table was last jumped to, marked on the strip while it is in view.
     pub marker: Option<i64>,
+    /// Show each 250 ms cell's own rate instead of the one-second average (kept for the session).
+    pub detail: bool,
 }
 
 impl Strip {
@@ -45,6 +47,7 @@ impl Strip {
             spans: Vec::new(),
             recorded: Vec::with_capacity(BUCKETS),
             marker: None,
+            detail: false,
         }
     }
 
@@ -111,7 +114,7 @@ impl Strip {
             let y = lane_y(i);
             let lane = &self.counts[i * BUCKETS..(i + 1) * BUCKETS];
             for k in 0..BUCKETS {
-                let Some(r) = window_rate(lane, &self.recorded, k) else {
+                let Some(r) = cell_rate(lane, &self.recorded, k, self.detail) else {
                     continue; // not recording: no track, only the surface
                 };
                 let cell = Rect::from_min_max(
@@ -185,6 +188,38 @@ impl Strip {
             }
         }
 
+        // The Smooth / Detail switch, under the lane labels. Added after the strip's own response, so
+        // it takes the click when the pointer is over it.
+        let switch = Rect::from_min_size(
+            pos2(rect.left() + theme::CELL_PAD, axis_y - 8.0),
+            vec2(150.0, 16.0),
+        );
+        let switch_resp = ui
+            .interact(switch, ui.scope_id().with("strip-detail"), Sense::click())
+            .on_hover_text(if self.detail {
+                "Showing each 250 ms cell's own rate: a service that wakes once a second shows as a pulse. Click for the one-second average."
+            } else {
+                "Showing the average rate over one second. Click to see each 250 ms cell on its own."
+            });
+        painter.text(
+            switch.left_center(),
+            Align2::LEFT_CENTER,
+            if self.detail {
+                "Detail (250 ms)"
+            } else {
+                "Smooth (1 s)"
+            },
+            theme::ui_font(12.0),
+            if switch_resp.hovered() {
+                P.text
+            } else {
+                P.accent
+            },
+        );
+        if switch_resp.clicked() {
+            self.detail = !self.detail;
+        }
+
         // Hover and click.
         let mut out = StripOut {
             active,
@@ -207,8 +242,20 @@ impl Strip {
                 );
                 let cells = &self.counts[lane * BUCKETS..(lane + 1) * BUCKETS];
                 let ts = bucket_start(now_filetime, k) + TICKS_PER_BUCKET / 2;
-                let tip = match window_rate(cells, &self.recorded, k) {
+                let tip = match cell_rate(cells, &self.recorded, k, self.detail) {
                     None => "Not recording".to_owned(),
+                    Some(r) if self.detail && k >= first_pending => format!(
+                        "{}: {} so far in this 250 ms cell at {} (still arriving)",
+                        self.labels[lane],
+                        format_rate(r),
+                        tracer_view::style::time_of_day(ts)
+                    ),
+                    Some(r) if self.detail => format!(
+                        "{}: {} in this 250 ms cell at {}",
+                        self.labels[lane],
+                        format_rate(r),
+                        tracer_view::style::time_of_day(ts)
+                    ),
                     Some(r) if k >= first_pending => format!(
                         "{}: {} so far at {} (the newest events are still arriving)",
                         self.labels[lane],
@@ -231,6 +278,16 @@ impl Strip {
             }
         }
         out
+    }
+}
+
+/// The rate drawn for cell `k`: the one-second average (smooth) or the cell's own count scaled to
+/// events per second (detail). `None` when nothing was recorded then.
+fn cell_rate(counts: &[u32], recorded: &[bool], k: usize, detail: bool) -> Option<f32> {
+    if detail {
+        recorded[k].then(|| rate(counts[k]))
+    } else {
+        window_rate(counts, recorded, k)
     }
 }
 
@@ -280,6 +337,27 @@ mod tests {
         assert_eq!(format_rate(812.0), "812/s");
         assert_eq!(format_rate(1234.0), "1.2k/s");
         assert_eq!(format_rate(34_500.0), "34k/s");
+    }
+
+    #[test]
+    fn detail_shows_the_pulse_and_smooth_shows_the_average() {
+        let mut counts = vec![0u32; 12];
+        for i in (0..12).step_by(4) {
+            counts[i] = 1_367;
+        }
+        let rec = vec![true; 12];
+        let detail: Vec<_> = (4..8)
+            .map(|k| cell_rate(&counts, &rec, k, true).unwrap())
+            .collect();
+        let smooth: Vec<_> = (4..8)
+            .map(|k| cell_rate(&counts, &rec, k, false).unwrap())
+            .collect();
+        assert_eq!(detail, [5_468.0, 0.0, 0.0, 0.0], "the once-a-second pulse");
+        assert!(
+            smooth.iter().all(|r| *r == 1_367.0),
+            "the same events as a steady rate"
+        );
+        assert_eq!(cell_rate(&counts, &[false; 12], 3, true), None);
     }
 
     #[test]

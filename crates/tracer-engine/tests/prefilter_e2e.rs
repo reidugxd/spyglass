@@ -5,9 +5,10 @@ use etw_core::provider::{KERNEL_FILE, KERNEL_PROCESS, KERNEL_REGISTRY};
 use etw_core::record::OwnedEvent;
 use etw_core::tdh::manifest_events;
 use etw_core::winutil::DosDevices;
+use std::sync::Arc;
 use tracer_engine::filter::{PathFilter, ProcFilter};
 use tracer_engine::model::{Event, Op};
-use tracer_engine::pipeline::{Output, Worker, WorkerConfig};
+use tracer_engine::pipeline::{Output, ScopeUpdates, Worker, WorkerConfig};
 use tracer_engine::state::State;
 use tracer_engine::state::process::ProcInfo;
 
@@ -547,4 +548,76 @@ fn a_truncated_or_unknown_version_close_is_just_skipped() {
     v9.header.EventDescriptor.Version = 9;
     feed(&mut w, vec![short, v9]);
     assert_eq!((w.stats.fast_closes, w.stats.skipped_prefilter), (0, 2));
+}
+
+fn pids(out: &[Event]) -> Vec<u32> {
+    let mut v: Vec<u32> = out.iter().map(|e| e.pid).collect();
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
+#[test]
+fn the_selection_can_change_while_the_worker_runs() {
+    let mut w = worker(&["tester.exe"], false, None);
+    assert_eq!(pids(&feed(&mut w, mixed_file_traffic())), [A]);
+
+    // Switch to the other process: no new worker, no restart, and it is selected at once because
+    // the worker already knows every running process.
+    w.set_scope(ProcFilter::new(&["other.exe"]), false);
+    assert_eq!(pids(&feed(&mut w, mixed_file_traffic())), [B]);
+
+    // Both, then everything (an empty selection), then back to one.
+    w.set_scope(ProcFilter::new(&["tester.exe", "other.exe"]), false);
+    assert_eq!(pids(&feed(&mut w, mixed_file_traffic())), [A, B]);
+    w.set_scope(ProcFilter::default(), false);
+    assert_eq!(pids(&feed(&mut w, mixed_file_traffic())), [A, B]);
+    w.set_scope(ProcFilter::new(&["tester.exe"]), false);
+    assert_eq!(pids(&feed(&mut w, mixed_file_traffic())), [A]);
+    assert!(
+        w.stats.skipped_prefilter > 0,
+        "the pre-decode skip works after a change"
+    );
+}
+
+#[test]
+fn another_thread_changes_the_selection_between_two_events() {
+    let mut w = worker(&["tester.exe"], false, None);
+    let updates = Arc::new(ScopeUpdates::default());
+    w.set_scope_updates(Arc::clone(&updates));
+    // Nothing pending: nothing changes.
+    w.apply_scope_updates();
+    assert_eq!(pids(&feed(&mut w, mixed_file_traffic())), [A]);
+
+    let handle = Arc::clone(&updates);
+    std::thread::spawn(move || handle.set(ProcFilter::new(&["other.exe"]), false))
+        .join()
+        .unwrap();
+    // The change takes effect when the worker next looks (the run loop does so before every event).
+    w.apply_scope_updates();
+    assert_eq!(pids(&feed(&mut w, mixed_file_traffic())), [B]);
+    // Applied once: a second look finds nothing new.
+    w.apply_scope_updates();
+    assert_eq!(pids(&feed(&mut w, mixed_file_traffic())), [B]);
+}
+
+#[test]
+fn a_newly_selected_process_still_gets_its_name_but_not_the_files_it_opened_earlier() {
+    // other.exe opens a file while it is NOT selected; the table does not learn it.
+    let mut w = worker(&["tester.exe"], false, None);
+    feed(
+        &mut w,
+        vec![
+            file_create(B, 0x1, 0x900, &format!(r"{NT}\early.txt"), 1),
+            file_end(B, 0x1, 2),
+        ],
+    );
+    w.set_scope(ProcFilter::new(&["other.exe"]), false);
+    let out = feed(&mut w, vec![file_write(B, 0x900, 5)]);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].process.as_deref(), Some("other.exe"));
+    assert!(
+        out[0].unresolved,
+        "its earlier open was not seen: unresolved, never guessed"
+    );
 }
