@@ -10,9 +10,9 @@ use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_MORE_DATA, WIN32_ER
 use windows::Win32::System::Diagnostics::Etw::{
     CONTROLTRACE_HANDLE, ControlTraceW, ENABLE_TRACE_PARAMETERS, ENABLE_TRACE_PARAMETERS_VERSION_2,
     EVENT_CONTROL_CODE_ENABLE_PROVIDER, EVENT_FILTER_DESCRIPTOR, EVENT_FILTER_EVENT_ID,
-    EVENT_FILTER_TYPE_EVENT_ID, EVENT_TRACE_CONTROL_QUERY, EVENT_TRACE_CONTROL_STOP,
-    EVENT_TRACE_PROPERTIES, EVENT_TRACE_REAL_TIME_MODE, EnableTraceEx2, QueryAllTracesW,
-    StartTraceW, WNODE_FLAG_TRACED_GUID,
+    EVENT_FILTER_TYPE_EVENT_ID, EVENT_TRACE_CONTROL_FLUSH, EVENT_TRACE_CONTROL_QUERY,
+    EVENT_TRACE_CONTROL_STOP, EVENT_TRACE_PROPERTIES, EVENT_TRACE_REAL_TIME_MODE, EnableTraceEx2,
+    QueryAllTracesW, StartTraceW, WNODE_FLAG_TRACED_GUID,
 };
 use windows::core::PCWSTR;
 
@@ -195,6 +195,28 @@ pub fn query_session_by_name(name: &str) -> Result<Option<EtwStats>> {
     match check("ControlTraceW(query by name)", rc) {
         Ok(()) => Ok(Some(props.stats())),
         Err(Error::NotFound) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Asks ETW to hand over the buffers it holds right now (`ControlTraceW` FLUSH, by name), instead of
+/// waiting for the session's flush timer. `Ok(false)` if the session no longer exists.
+pub fn flush_session_by_name(name: &str) -> Result<bool> {
+    let mut props = PropertiesBuffer::new(name, None);
+    let wname = to_wide(name);
+    // SAFETY: as in `query_session_by_name`: a zero handle selects the session by name, `wname` is
+    // NUL-terminated and `props` is a correctly sized EVENT_TRACE_PROPERTIES buffer.
+    let rc = unsafe {
+        ControlTraceW(
+            CONTROLTRACE_HANDLE::default(),
+            PCWSTR(wname.as_ptr()),
+            props.as_mut_ptr(),
+            EVENT_TRACE_CONTROL_FLUSH,
+        )
+    };
+    match check("ControlTraceW(flush by name)", rc) {
+        Ok(()) => Ok(true),
+        Err(Error::NotFound) => Ok(false),
         Err(e) => Err(e),
     }
 }

@@ -18,6 +18,8 @@ pub struct Bench {
     /// Every frame time after the 5 s warm-up, for whole-run percentiles.
     all_frame_cpu_ms: Mutex<Vec<f32>>,
     events_seen: AtomicU64,
+    /// Bytes held by the event store, refreshed once a second by the engine (memory breakdown).
+    store_bytes: AtomicU64,
     /// Start times (ms since main) of the first 80 frames after second 8, to see the cadence.
     frame_times: Mutex<Vec<f64>>,
     /// Why frames were requested (egui's repaint causes), counted per second.
@@ -38,9 +40,14 @@ impl Bench {
             frame_cpu_ms: Mutex::new(Vec::with_capacity(1 << 16)),
             all_frame_cpu_ms: Mutex::new(Vec::with_capacity(1 << 20)),
             events_seen: AtomicU64::new(0),
+            store_bytes: AtomicU64::new(0),
             frame_times: Mutex::new(Vec::new()),
             causes: Mutex::new(std::collections::HashMap::new()),
         }))
+    }
+
+    pub fn set_store_bytes(&self, n: usize) {
+        self.store_bytes.store(n as u64, Relaxed);
     }
 
     /// One line: `{"t":<name>, "since_main_ms":.., "since_process_ms":.., <extra>}`.
@@ -170,6 +177,19 @@ impl Bench {
                     let (frames, calls) = (me.frames.load(Relaxed), me.ui_calls.load(Relaxed));
                     let ws = etw_core::winutil::memory_info()
                         .map_or(0.0, |m| m.working_set as f64 / 1048576.0);
+                    // Memory breakdown: where the committed bytes sit (VirtualQuery) and how much of
+                    // the heap is live data, next to the store's own accounting.
+                    let vm = etw_core::winutil::vm_summary().unwrap_or_default();
+                    let mb = |b: u64| b as f64 / 1048576.0;
+                    let mem = format!(
+                        "\"store_mb\":{:.1},\"private_mb\":{:.1},\"heaps_alloc_mb\":{:.1},\"heaps_commit_mb\":{:.1},\"mapped_mb\":{:.1},\"image_mb\":{:.1}",
+                        mb(me.store_bytes.load(Relaxed)),
+                        mb(vm.private),
+                        mb(vm.heaps_allocated),
+                        mb(vm.heaps_committed),
+                        mb(vm.mapped),
+                        mb(vm.image)
+                    );
                     let causes = me.causes.lock().map_or_else(
                         |_| String::new(),
                         |mut m| {
@@ -185,7 +205,7 @@ impl Bench {
                     me.milestone(
                         "sec",
                         &format!(
-                            "\"causes\":\"{causes}\",\"n\":{n},\"cpu_pct\":{cpu_pct:.2},\"ws_mb\":{ws:.1},\"frames\":{},\"ui_calls\":{},\"frame_cpu_ms_p50\":{:.2},\"frame_cpu_ms_p99\":{:.2},\"frame_cpu_ms_max\":{:.2},\"events_seen\":{}",
+                            "\"causes\":\"{causes}\",{mem},\"n\":{n},\"cpu_pct\":{cpu_pct:.2},\"ws_mb\":{ws:.1},\"frames\":{},\"ui_calls\":{},\"frame_cpu_ms_p50\":{:.2},\"frame_cpu_ms_p99\":{:.2},\"frame_cpu_ms_max\":{:.2},\"events_seen\":{}",
                             frames - last_frames,
                             calls - last_calls,
                             q(0.50),

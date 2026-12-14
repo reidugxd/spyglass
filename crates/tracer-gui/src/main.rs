@@ -138,6 +138,8 @@ fn main() -> eframe::Result {
         path: PathFilter::new(args.path.as_deref()),
         // State learning (BENCHMARKS section 22): a process added to the selection later already has its paths.
         learn_all: true,
+        // BENCHMARKS section 23: mean arrival lag 1,335 -> 410 ms for about +0.5 % of a core.
+        flush_ms: Some(250),
         ..CaptureConfig::default()
     };
     let engine = engine::Engine::new(

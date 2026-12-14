@@ -615,3 +615,49 @@ What: with the selection on a target that does not exist (`-p __none__`, so ever
 - Tables after the run: file objects 579-1,375 (peak), file keys 119-1,518, registry keys 134-541; containers about 0.4-0.7 MB in total (against 0.1 MB off). 0 evictions, nowhere near the 16,384-entry caps. Process working-set peaks (14-34 MB) follow the ambient burst, not the learning (the off runs span 14-17 MB, one on run 34 MB during a burst); not separated further.
 - Channel drops: not extracted from these runs (the run script only parsed the decode line); the stress gate (section 16) is the drop reference and was not re-run with learning on.
 - Verdict: the cost is small (decode thread at most 7 % of one core, tables under 1 MB), so the GUI enables it (`learn_all: true`); the CLI keeps it off (hidden flag). Benefit: a process added to the selection later has the files and keys it opened since the capture started resolved (test `state_learning_resolves_the_files_a_process_opened_before_it_was_selected`); what it opened before the capture started stays unresolved.
+
+## 23. M7 S6: GUI memory breakdown, baseline experiments, periodic FLUSH (2026-12-14, release)
+
+**Remote-desktop state: none for these runs (no `TeamViewer_Desktop.exe`/AnyDesk process; `TeamViewer.exe` and its service were running, idle). Machine ambient load as usual.** Single runs, not medians: treat differences under ~3 MB as noise.
+
+### GUI memory breakdown (`--bench-log`, last second of a 16 s run; new fields `store_mb`, `private_mb`, `heaps_*_mb`, `mapped_mb`, `image_mb`)
+
+| scenario | working set | private (committed) | store (accounted) | heaps allocated / committed | mapped | image (DLLs, not private) |
+|---|---|---|---|---|---|---|
+| idle window | 72.7 MB | 70.5 | 0.2 | 11.4 / 12.4 | 10.1 | 230.8 |
+| `--preload 1000000` | 201.3 | 197.7 | 95.5 | 110.7 / 137.2 | 10.1 | 230.8 |
+| `--synthetic 10000` | 102.8 | 98.4 | 17.9 | 32.4 / 39.4 | 10.1 | 230.8 |
+
+- Idle: only ~11 MB of the 70 MB private bytes are Rust heap; **~58 MB is private memory outside the heaps** (the OpenGL driver, swap chain and GPU-side allocations in this process; not attributable further without a GPU-side tool).
+- 1M events: the store accounts 95.5 MB (96 B/event, the budget is 150 MB); heaps hold 15 MB more than the store (filter indexes, row cache, strings), the working set is baseline + ~130 MB.
+- **Experiments on the ~70 MB baseline.** eframe's defaults already have MSAA 0, depth 0 and stencil 0 (verified in the eframe 0.38 source), so there was nothing to turn off. Dropping egui's bundled default fonts behind ours (Ubuntu-Light, Hack, emoji): idle 72.7 -> 69.8 MB (-2.9 MB, within noise), 1M 201.3 -> 200.1, 10k 102.8 -> 103.6. **Not kept** (no measurable gain, and it risks missing glyph fallbacks). The baseline is not reducible from our side with the knobs tried; a GUI RAM target is therefore ~70 MB baseline + ~130 MB per 1M stored events (set from these measurements, not tuned).
+
+### Periodic ETW FLUSH (`ControlTraceW(EVENT_TRACE_CONTROL_FLUSH)` from a thread, hidden `--flush-ms`, `--lag`)
+
+Arrival lag = decode-thread clock minus the event's own timestamp (all events received, `-p __none__ -o file,reg`, 12 s, 3 runs per setting, ambient desktop load, 0 channel drops in every run):
+
+| flush | mean lag | max lag | process CPU over 12 s (3 runs) |
+|---|---|---|---|
+| none (ETW 1 s flush timer) | 1,335 ms (single run: p99 <= 2,000, max 2,242) | 2,242 | 0.09, 0.12, 0.12 s |
+| every 250 ms | 410-412 ms | 715-736 | 0.22, 0.16, 0.11 s |
+| every 100 ms | 163-181 ms | 279-297 | 0.19, 0.22, 0.19 s |
+
+(The baseline lag row is from one extra run, because the script's regex missed the baseline line; its CPU numbers are from the three script runs.) Verdict: 250 ms cuts the mean lag about 3x for roughly +0.05-0.1 s of CPU per 12 s (+0.4-0.8 % of one core), no drops: **kept in the GUI and in `--tui` (250 ms); off in the plain CLI.** The strip's "pending" edge stays at 1.5 s (not shortened without a separate check).
+
+## 24. M7 S6: speed targets, final run with NO remote-desktop session (2026-12-14, release, commit of S6)
+
+Command: `powershell -ExecutionPolicy Bypass -File bench\gui-bench.ps1 -Sections startup,idle,feed,real -Secs 30` (here with `-Exe` pointing at the S6 build). Remote-desktop session during every scenario: **none** (the script checks `TeamViewer_Desktop.exe`, AnyDesk, RDP; recorded per row in `bench/results/2026-12-14/summary-gui.md`). These supersede the provisional S3-S5 numbers.
+
+| target | measured | verdict |
+|---|---|---|
+| idle ~0 % CPU | 0.00 % (window visible, 0 frames/s), 0.00 % minimized, paused with 10k/s arriving 1.56 % (feed thread) | met |
+| repaint only on new data, <= 60 fps | 54-55 frames/s at 10k-50k events/s | met |
+| first frame does not wait for ETW | first frame 245-262 ms from process creation (209/195 ms from main); capture ready 40 ms after main, in the background | met |
+| time to first event (real capture) | 564 ms after main (was ~1,005 ms before the 250 ms FLUSH) | measured |
+| frame time p99 < 8 ms at 10k/s | p99 1.11 ms, p99.9 2.01, max 2.14 | met |
+| smooth at 50k/s | p99 1.41 ms, p99.9 4.40, max 4.79; 55 frames/s | met |
+| filter change on 1M events < 50 ms off the UI thread | 2.4-3.1 ms (worst 12.8 ms), section 15 | met |
+| no per-frame allocations in the table hot path | 0 in our table code (counting-allocator test), section 18 | met |
+| RAM | idle 66-68 MB; 10k/s 106 MB; 50k/s 187 MB; 1M stored events 201 MB (section 23) | measured; target set as ~70 MB + ~130 MB per 1M events |
+
+CPU: 10k/s 10.89 % (feed thread alone 3.11 %), 50k/s 17.05 % (feed alone 9.30 %), demo 7.78 %, real capture at ambient load 6.22 % (13 frames/s).

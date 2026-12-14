@@ -146,6 +146,14 @@ struct Cli {
     #[arg(long, hide = true)]
     learn_all: bool,
 
+    /// Experiment: flush the ETW buffers every N ms (ControlTraceW FLUSH).
+    #[arg(long, hide = true, value_name = "MS")]
+    flush_ms: Option<u64>,
+
+    /// Experiment: measure and print how late events reach the decode thread.
+    #[arg(long, hide = true)]
+    lag: bool,
+
     /// Hidden: decode registry value data. The kernel supplies no value data on this Windows build,
     /// so using it only prints a warning (the decoder is kept for builds that do supply data).
     /// Data would be opt-in anyway: traces and screen recordings can leak secrets.
@@ -312,6 +320,9 @@ fn run_cli() -> Result<ExitCode> {
         reg_data: cli.reg_data,
         heap_compaction: !cli.no_heap_compact,
         learn_all: cli.learn_all,
+        // The live terminal view asks ETW for its buffers every 250 ms (BENCHMARKS section 23).
+        flush_ms: cli.flush_ms.or(cli.tui.then_some(250)),
+        measure_lag: cli.lag,
     };
     let raw = cli.raw;
     let want_stats = cli.stats;
@@ -515,6 +526,16 @@ fn print_stats(
         w.peak_queue,
         w.peak_queue_bytes as f64 / (1024.0 * 1024.0)
     );
+    if w.lag.count > 0 {
+        eprintln!(
+            "lag_ms: n={} mean={:.1} p50<={} p99<={} max={:.0}",
+            w.lag.count,
+            w.lag.sum_ms / w.lag.count as f64,
+            w.lag.quantile_upper_ms(0.5),
+            w.lag.quantile_upper_ms(0.99),
+            w.lag.max_ms
+        );
+    }
     eprintln!(
         "decode: received={} skipped_prefilter={} fast_closes={} learned={} decoded={} no_schema={} errors={} undecoded_trailing={} emitted={} filtered_out={} hidden_by_default={} busy={:.2}s ({:.2} us/event)",
         w.received,

@@ -20,6 +20,7 @@ use etw_core::trace::{LiveTrace, ShutdownReport};
 use etw_core::winutil::{DosDevices, process_alive, snapshot_processes};
 use etw_core::{GUID, elevation};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tracer_engine::filter::{PathFilter, ProcFilter};
@@ -120,6 +121,11 @@ pub struct CaptureConfig {
     /// State learning: decode the name-bearing events of unselected processes to feed the path tables
     /// (never shown). See `tracer_engine::pipeline::Worker::set_learn_all`.
     pub learn_all: bool,
+    /// Experiment: flush the ETW buffers every this many milliseconds (`ControlTraceW` FLUSH) so
+    /// events arrive sooner than the session's 1 s flush timer. `None` = off.
+    pub flush_ms: Option<u64>,
+    /// Measure the arrival lag of events (`WorkerStats::lag`); costs a clock read per event.
+    pub measure_lag: bool,
 }
 
 impl Default for CaptureConfig {
@@ -135,6 +141,8 @@ impl Default for CaptureConfig {
             reg_data: false,
             heap_compaction: true,
             learn_all: false,
+            flush_ms: None,
+            measure_lag: false,
         }
     }
 }
@@ -188,6 +196,7 @@ pub struct Capture<T: Send + 'static = ()> {
     counters: Arc<Counters>,
     session: String,
     scope: Arc<ScopeUpdates>,
+    flusher_stop: Arc<AtomicBool>,
     pub timings: StartTimings,
 }
 
@@ -256,6 +265,22 @@ impl<T: Send + 'static> Capture<T> {
         };
         let heap_compaction = cfg.heap_compaction;
         let learn_all = cfg.learn_all;
+        let measure_lag = cfg.measure_lag;
+        let flusher_stop = Arc::new(AtomicBool::new(false));
+        if let Some(ms) = cfg.flush_ms.filter(|ms| *ms > 0) {
+            let (stop, session) = (Arc::clone(&flusher_stop), name.clone());
+            std::thread::Builder::new()
+                .name("spyglass-flush".into())
+                .spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(ms));
+                        if !matches!(etw_core::session::flush_session_by_name(&session), Ok(true)) {
+                            break;
+                        }
+                    }
+                })
+                .map_err(CaptureError::Spawn)?;
+        }
         let scope = Arc::new(ScopeUpdates::default());
         let thread_scope = Arc::clone(&scope);
         let thread_counters = Arc::clone(&counters);
@@ -268,6 +293,9 @@ impl<T: Send + 'static> Capture<T> {
                 let mut worker = Worker::new(worker_cfg, state);
                 worker.set_heap_compaction(heap_compaction);
                 worker.set_learn_all(learn_all);
+                if measure_lag {
+                    worker.enable_lag();
+                }
                 worker.set_scope_updates(thread_scope);
                 if let Some(tune) = hooks.tune_worker {
                     tune(&mut worker, thread_counters);
@@ -284,6 +312,7 @@ impl<T: Send + 'static> Capture<T> {
             counters,
             session: name,
             scope,
+            flusher_stop,
             timings: StartTimings {
                 started,
                 session_ready,
@@ -322,6 +351,7 @@ impl<T: Send + 'static> Capture<T> {
     /// Stops the session, then waits for the decode thread to drain what is queued.
     pub fn stop(&mut self) -> Result<StopReport<T>, CaptureError> {
         let handle = self.decode.take().ok_or(CaptureError::AlreadyStopped)?;
+        self.flusher_stop.store(true, Ordering::Relaxed);
         // The session must stop even if joining fails; `trace` also stops it on drop.
         let shutdown = self.trace.shutdown();
         let joined = handle.join();

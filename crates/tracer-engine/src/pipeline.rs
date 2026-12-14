@@ -110,8 +110,46 @@ impl Default for WorkerConfig {
     }
 }
 
+/// Arrival lag of events (decode-thread clock minus the event's own timestamp), in a few buckets.
+/// Opt-in measurement for the FLUSH experiment (`Worker::enable_lag`).
+#[derive(Debug, Clone, Default)]
+pub struct LagHist {
+    /// Upper bounds in ms: 25, 50, 100, 250, 500, 1000, 2000, more.
+    pub buckets: [u64; 8],
+    pub count: u64,
+    pub sum_ms: f64,
+    pub max_ms: f64,
+}
+
+impl LagHist {
+    const BOUNDS: [f64; 7] = [25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2000.0];
+
+    fn add(&mut self, ms: f64) {
+        let i = Self::BOUNDS.iter().position(|b| ms < *b).unwrap_or(7);
+        self.buckets[i] += 1;
+        self.count += 1;
+        self.sum_ms += ms;
+        self.max_ms = self.max_ms.max(ms);
+    }
+
+    /// Upper bound (ms) of the bucket holding the `p` quantile (0..1); `max_ms` for the last bucket.
+    pub fn quantile_upper_ms(&self, p: f64) -> f64 {
+        let want = (self.count as f64 * p).ceil() as u64;
+        let mut seen = 0;
+        for (i, n) in self.buckets.iter().enumerate() {
+            seen += n;
+            if seen >= want.max(1) {
+                return Self::BOUNDS.get(i).copied().unwrap_or(self.max_ms);
+            }
+        }
+        self.max_ms
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct WorkerStats {
+    /// Arrival lag, when `Worker::enable_lag` was called.
+    pub lag: LagHist,
     pub received: u64,
     /// When the first event reached the decode thread (for the startup breakdown in `--stats`).
     pub first_event_at: Option<Instant>,
@@ -191,6 +229,7 @@ pub struct Worker {
     heap_compaction: bool,
     /// State learning for unselected processes (see `Worker::learns`).
     learn_all: bool,
+    measure_lag: bool,
 }
 
 pub fn provider_short_name(g: &etw_core::GUID) -> &'static str {
@@ -282,6 +321,7 @@ impl Worker {
             heap_compaction: false,
             scope_updates: None,
             learn_all: false,
+            measure_lag: false,
         }
     }
 
@@ -362,6 +402,15 @@ impl Worker {
 
     fn handle_inner(&mut self, ev: &OwnedEvent, out: &mut dyn FnMut(Output)) {
         self.stats.received += 1;
+        if self.measure_lag {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos() / 100) as i64
+                + 116_444_736_000_000_000;
+            self.stats
+                .lag
+                .add(((now - ev.timestamp()) as f64 / 10_000.0).max(0.0));
+        }
         if let Some(a) = &mut self.attr {
             a.record(ev, &self.state.processes);
         }
@@ -484,6 +533,11 @@ impl Worker {
             self.stats.learned += 1;
         }
         yes
+    }
+
+    /// Records how late events reach the decode thread (see `LagHist`).
+    pub fn enable_lag(&mut self) {
+        self.measure_lag = true;
     }
 
     /// Turns state learning for unselected processes on or off (see `learns`).

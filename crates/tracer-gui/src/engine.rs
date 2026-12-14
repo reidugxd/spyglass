@@ -710,6 +710,9 @@ impl Engine {
                     let generation = {
                         let mut g = lock(&me.shared);
                         g.tick();
+                        if let Some(b) = &me.bench {
+                            b.set_store_bytes(g.stats().store_bytes);
+                        }
                         g.generation()
                     };
                     let mut changed = generation != last_gen;
