@@ -4,7 +4,6 @@ $ErrorActionPreference = 'Continue'
 $root = $PSScriptRoot
 $exes = [ordered]@{
   egui  = Join-Path $root 'egui-spike\target\release\egui-spike.exe'
-  slint = Join-Path $root 'slint-spike\target\release\slint-spike.exe'
 }
 $out = Join-Path $root 'results'; New-Item -ItemType Directory -Force $out | Out-Null
 $scratch = Join-Path $env:TEMP 'spyglass-bench'; New-Item -ItemType Directory -Force $scratch | Out-Null
