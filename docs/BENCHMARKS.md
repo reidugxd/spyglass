@@ -1,3 +1,25 @@
+# MORNING REPORT 2026-12-14 (overnight run, elevated, no git push)
+
+**Commits (master):** `d6470b0` M5.1 overnight results and instruments, `a928154` M6 live TUI, `185ef3e` CLAUDE.md status, `3a853fc` M6 code-review fixes, `13aa15d` M7 Step 0 spike.
+(`/code-review medium` ran once over M5.1+M6: 7 findings, 5 fixed, 2 documented as intended limits; not run on the throwaway spike.) Tests: fmt, clippy -D warnings and `cargo test --workspace` green; the admin live tests (M0-M4) passed before the runs; no `Spyglass-Trace` session left.
+
+**M5.1 gates:**
+- Flat soak: **MET.** 60 min, 36.8M events, working-set slope minutes 5-60 = **0.00 MB/min** (30-60: -0.03). The old +0.25..+0.39 MB/min was warm-up (9.5 -> ~19 MB over the first ~20 min, then flat). **Slope source: none left after the plateau**; the warm-up is the FileKey map, interner and heap commit filling. ETW buffers excluded (constant 3.4 MB).
+- Burst that fills the 64 MB budget: **NOT MET.** The queue does fill (64 MB, 46-51 % dropped, 0 ETW lost) and its accounting holds, but peak working set is **88.4-96.3 MB against my pre-set 82.5** (fixed 10.1 + 64 + 8.4); the real overhead at 64 MB is 14.3-22.2 MB. Gate not changed to fit. Options for you: smaller default budget (32 MB peaks ~32 MB lower) or accept "~90 MB during a sustained burst".
+- **Unexplained, open:** the soak caught a real external burst (BackgroundDownload.exe: 648k file events in one second, 1.95M events/s counted): peak WS **198.7 MB**, of which ~100-150 MB was private memory outside our heap, queue, tables and ETW buffer pool, gone within ~5 s (details section 11.2). The `VirtualQuery` instrument that would name its owner exists now (`--mem-log` field `vm`) but the burst has not recurred under it and burstgen cannot reach that rate.
+- 15 MB idle target: unchanged and still not met under ambient load (soak steady state ~19 MB at 10k events/s).
+
+**M6 (TUI), `spyglass --tui`:** done and unit-tested (view layer 4M events/s, snapshot 5 us; frames rendered to a test buffer), **never run on a real console by me** (no TTY here): please try it, `cargo run -p tracer-tui --example preview` shows a frame as text.
+Visual defaults (all in `crates/tracer-tui/src/theme.rs`, one constant each): 30 fps; side panel 40 columns, hidden below 110 terminal columns (Tab toggles); colors process magenta / image blue / file green / registry yellow, failures red + bold status name, unresolved paths dim italic;
+columns time 12 (UTC `HH:MM:SS.mmm`), `process:pid` 20, kind 5, op 11, then the path shortened in the middle; sparkline panel 6 rows, top-10 lists; event store 32 MB (`--tui-store`); successful OpenKey hidden until `o`; scroll step 1 row; help on `?`.
+Choices to confirm: UTC times (not local), `q`/Ctrl+C to quit but Esc does not, filter applies while typing.
+
+**M7 Step 0 (no pick made):** 1M rows + 10k events/s, interleaved 2 reps, live mode: **egui** 99 MB RAM, 9.5 % CPU (29 fps), 250 ms first frame, 5.6 MB binary, MIT/Apache; **slint** 119 MB, 22 % CPU (60 fps, not equalized), 300 ms, 12.0 MB binary, needs the AboutSlint widget in an About dialog or a "Made with Slint" badge on the download page (Royalty-free 2.0; GPL otherwise). Both scroll smoothly (no frame over 4 ms / 18.2 ms). Full table and caveats: section 13.
+
+**What needs you:** (1) look at `--tui` on a real console and send visual feedback; (2) choose egui or slint; (3) decide the burst budget (keep 64 MB / lower it); (4) say whether to chase the 100-150 MB non-heap burst memory (needs a generator above 600k events/s or a recurrence of the external burst); (5) cargo fetched `ratatui`, `egui`/`eframe`, `slint` and their dependencies into `~/.cargo` (a normal build effect, nothing installed system-wide) and the spikes pop up two windows for ~4 minutes; I kept both spike projects outside the workspace so CI is unaffected.
+
+---
+
 # Benchmarks
 
 Every number below was produced by `bench\bench.ps1` (see `bench\README.md`) on ONE machine and pasted from the retained summaries in
