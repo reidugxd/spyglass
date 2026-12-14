@@ -1,0 +1,16 @@
+[package]
+name = "egui-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+eframe = { version = "0.38.0", default-features = false, features = ["glow", "default_fonts"] }
+egui_extras = "0.38.0"
+
+[workspace]
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true

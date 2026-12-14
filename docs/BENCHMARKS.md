@@ -375,3 +375,26 @@ The TUI needs 10k events/s and 30 snapshots/s, so the view layer uses well under
 
 Known limits of the view layer (from the M6 code review, kept on purpose): events that the live filter hides still use the 32 MB store (so with successful `OpenKey` hidden, the visible history is shorter than
 the budget suggests); a filter edit rebuilds the index while holding the view lock (about 6.5 ms per 160k stored events, during which the decode thread waits; the queue holds 64 MB, so this is far from a drop).
+
+## 13. M7 Step 0: GUI framework spike (2026-12-14; `spikes/`, throwaway; NO framework chosen)
+
+Two standalone prototypes (`spikes/egui-spike`: eframe 0.38 + egui_extras, glow backend; `spikes/slint-spike`: slint 1.19.1, default renderer) show the same virtualized table of **1,000,000 preloaded rows
+plus a live 10,000 events/s feed** (rows are 12-byte records formatted on demand, identical in both). `spikes/measure.ps1`: 30 s per run, 2 interleaved reps, RAM/CPU sampled from second 10, frame times from second 8.
+Machine: Ryzen 9 3900XT, Windows 11 build 26300. Numbers are the two reps (they agree within 1 %), the first pair of runs after a build was discarded for being cold (slint first frame 1,118 ms, egui WS 160 MB).
+
+| | egui (eframe, glow) | slint |
+|---|---|---|
+| **live mode** (follow newest, 1.29M rows at the end): working set / private | **99.4 MB / 105 MB** | 119 MB / 132 MB |
+| live mode CPU (% of one core) | **9.4-9.9 %** at 29 fps (repaint every 33 ms) | 21.8-22.0 % at 60 fps (it repainted at 60 fps although the timer ticks at 30 Hz: not investigated) |
+| cold start to first frame (from `main`) | 245-256 ms | 295-301 ms |
+| release binary | **5.6 MB** | 12.0 MB |
+| scroll sweep at 25,000 rows/s: frame time p50 / p95 / max | 1.8 / 2.2 / 4.0 ms (uncapped: about 540 fps, so this is render headroom, not a vsync-paced figure) | 16.3 / 17.0 / 18.2 ms (vsync-paced 60 fps, no frame above 18.2 ms) |
+| scroll mode CPU | 158-160 % (uncapped repaint, NOT comparable) | 31 % |
+| both smooth? | yes (no frame over 4 ms) | yes (no frame over 18.2 ms) |
+| license | MIT OR Apache-2.0 (same as this project) | `GPL-3.0-only OR Slint Royalty-free 2.0 OR Slint Software 3.0` |
+| what the license would require of us | nothing | **Royalty-free 2.0**: allowed for desktop apps; we must EITHER show the `AboutSlint` widget in an About dialog reachable from the top-level menu (or in the splash screen) OR show the "Made with Slint" badge on a public page, preferably the download page; may not remove license notices; may not expose Slint's APIs through our application; no embedded use. GPLv3 instead would force the GUI binary to GPLv3 (our crates are MIT/Apache). |
+
+What the table does NOT show: the comparison of memory is for the table alone (the real GUI also holds an event store; its RAM target must be set from the final baseline, not from these numbers); text rendering quality,
+accessibility, text selection/copy, IME and high-DPI behaviour were not tested; egui's scroll mode and slint's live mode ran at different frame rates (so CPU is comparable only in live mode between 30 fps and 60 fps, which favours egui);
+no screen recording was made. Development effort (immediate-mode Rust against a declarative `.slint` file plus a custom `Model`) is a judgment, not a measurement: both prototypes took about the same effort here, egui needed an API
+adaptation to 0.38 (`App::ui`), slint needed none. **No pick is made here, as instructed: the choice is the owner's.**

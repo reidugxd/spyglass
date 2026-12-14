@@ -4,3 +4,6 @@
 bench/results/**/*.jsonl
 bench/scratch/
 bench/results/**/.done-*
+
+# spike build output
+spikes/*/target/
