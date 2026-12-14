@@ -117,6 +117,9 @@ pub struct CaptureConfig {
     pub reg_data: bool,
     /// Compact the process heap once a second (see BENCHMARKS section 10).
     pub heap_compaction: bool,
+    /// State learning: decode the name-bearing events of unselected processes to feed the path tables
+    /// (never shown). See `tracer_engine::pipeline::Worker::set_learn_all`.
+    pub learn_all: bool,
 }
 
 impl Default for CaptureConfig {
@@ -131,6 +134,7 @@ impl Default for CaptureConfig {
             queue_mb: DEFAULT_QUEUE_MB,
             reg_data: false,
             heap_compaction: true,
+            learn_all: false,
         }
     }
 }
@@ -251,6 +255,7 @@ impl<T: Send + 'static> Capture<T> {
             kinds,
         };
         let heap_compaction = cfg.heap_compaction;
+        let learn_all = cfg.learn_all;
         let scope = Arc::new(ScopeUpdates::default());
         let thread_scope = Arc::clone(&scope);
         let thread_counters = Arc::clone(&counters);
@@ -262,6 +267,7 @@ impl<T: Send + 'static> Capture<T> {
                 }
                 let mut worker = Worker::new(worker_cfg, state);
                 worker.set_heap_compaction(heap_compaction);
+                worker.set_learn_all(learn_all);
                 worker.set_scope_updates(thread_scope);
                 if let Some(tune) = hooks.tune_worker {
                     tune(&mut worker, thread_counters);

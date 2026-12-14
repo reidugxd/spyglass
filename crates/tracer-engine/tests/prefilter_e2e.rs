@@ -621,3 +621,31 @@ fn a_newly_selected_process_still_gets_its_name_but_not_the_files_it_opened_earl
         "its earlier open was not seen: unresolved, never guessed"
     );
 }
+
+#[test]
+fn state_learning_resolves_the_files_a_process_opened_before_it_was_selected() {
+    let mut w = worker(&["tester.exe"], false, None);
+    w.set_learn_all(true);
+    let shown = feed(
+        &mut w,
+        vec![
+            file_create(B, 0x1, 0x900, &format!(r"{NT}\early.txt"), 1),
+            file_end(B, 0x1, 2),
+            // Not a name-bearing event: still pre-skipped.
+            file_write(B, 0x901, 3),
+        ],
+    );
+    assert!(shown.is_empty(), "learned state is never shown");
+    assert_eq!(w.stats.learned, 1, "only the Create was decoded");
+    assert_eq!(w.stats.skipped_prefilter, 1, "the Write stays pre-skipped");
+    w.set_scope(ProcFilter::new(&["other.exe"]), false);
+    let out = feed(&mut w, vec![file_write(B, 0x900, 5)]);
+    assert_eq!(out.len(), 1);
+    assert!(!out[0].unresolved, "the earlier open was learned");
+    assert!(
+        out[0]
+            .path
+            .as_deref()
+            .is_some_and(|p| p.ends_with("early.txt"))
+    );
+}

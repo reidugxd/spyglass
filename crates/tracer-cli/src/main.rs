@@ -141,6 +141,11 @@ struct Cli {
     #[arg(long, hide = true)]
     no_heap_compact: bool,
 
+    /// Experiment: also decode the file/registry name events of unselected processes, only to feed
+    /// the path tables (never printed). Off by default.
+    #[arg(long, hide = true)]
+    learn_all: bool,
+
     /// Hidden: decode registry value data. The kernel supplies no value data on this Windows build,
     /// so using it only prints a warning (the decoder is kept for builds that do supply data).
     /// Data would be opt-in anyway: traces and screen recordings can leak secrets.
@@ -306,6 +311,7 @@ fn run_cli() -> Result<ExitCode> {
         queue_mb: cli.channel_capacity,
         reg_data: cli.reg_data,
         heap_compaction: !cli.no_heap_compact,
+        learn_all: cli.learn_all,
     };
     let raw = cli.raw;
     let want_stats = cli.stats;
@@ -510,10 +516,11 @@ fn print_stats(
         w.peak_queue_bytes as f64 / (1024.0 * 1024.0)
     );
     eprintln!(
-        "decode: received={} skipped_prefilter={} fast_closes={} decoded={} no_schema={} errors={} undecoded_trailing={} emitted={} filtered_out={} hidden_by_default={} busy={:.2}s ({:.2} us/event)",
+        "decode: received={} skipped_prefilter={} fast_closes={} learned={} decoded={} no_schema={} errors={} undecoded_trailing={} emitted={} filtered_out={} hidden_by_default={} busy={:.2}s ({:.2} us/event)",
         w.received,
         w.skipped_prefilter,
         w.fast_closes,
+        w.learned,
         w.decoded,
         w.no_schema,
         w.decode_errors,

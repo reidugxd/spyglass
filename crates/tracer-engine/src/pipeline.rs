@@ -3,7 +3,7 @@
 use crate::attribution::{Attribution, SecondSummary};
 use crate::filter::{Early, PathFilter, ProcFilter, ProcessScope};
 use crate::model::{Event, Kind};
-use crate::normalize::{file, normalize};
+use crate::normalize::{file, normalize, registry};
 use crate::state::file::TableSizes;
 use crate::state::process::GRACE;
 use crate::state::registry::KeySizes;
@@ -121,6 +121,8 @@ pub struct WorkerStats {
     pub skipped_prefilter: u64,
     /// Close/CloseKey of unselected processes handled WITHOUT decoding (they only evict an entry).
     pub fast_closes: u64,
+    /// Name-bearing events of unselected processes decoded only to feed the path tables.
+    pub learned: u64,
     /// Highest number of bytes of copied events in flight (the queue budget is measured in these).
     pub peak_queue_bytes: usize,
     /// Total time spent inside `Worker::handle` (TDH decode + normalize + filter), in nanoseconds.
@@ -187,6 +189,8 @@ pub struct Worker {
     monitor: Option<Monitor>,
     created: Instant,
     heap_compaction: bool,
+    /// State learning for unselected processes (see `Worker::learns`).
+    learn_all: bool,
 }
 
 pub fn provider_short_name(g: &etw_core::GUID) -> &'static str {
@@ -277,6 +281,7 @@ impl Worker {
             created: Instant::now(),
             heap_compaction: false,
             scope_updates: None,
+            learn_all: false,
         }
     }
 
@@ -371,6 +376,7 @@ impl Worker {
         if ev.provider() != KERNEL_PROCESS.guid
             && !completes_pending
             && self.scope.early(ev.pid(), &self.state.processes) == Early::Skip
+            && !self.learns(ev)
         {
             // A Close can be logged under another process (System, the cache manager) than the
             // one that opened the object. Skipping it would leave a followed process' entry in
@@ -458,6 +464,31 @@ impl Worker {
             }
             self.drain_queue(out);
         }
+    }
+
+    /// "State learning": with `learn_all` on, the events that name files and keys (file Create/Open
+    /// and NameCreate, registry CreateKey/OpenKey) of UNSELECTED processes are decoded too, only to
+    /// feed the path tables, so a process added to the selection later already has its paths known.
+    /// They are never emitted (`emit_event` still applies the selection). Everything else of an
+    /// unselected process stays pre-skipped.
+    fn learns(&mut self, ev: &OwnedEvent) -> bool {
+        if !self.learn_all {
+            return false;
+        }
+        let g = ev.provider();
+        let yes = (g == KERNEL_FILE.guid
+            && matches!(ev.id(), file::EVT_CREATE | file::EVT_NAME_CREATE))
+            || (g == KERNEL_REGISTRY.guid
+                && matches!(ev.id(), registry::EVT_CREATE_KEY | registry::EVT_OPEN_KEY));
+        if yes {
+            self.stats.learned += 1;
+        }
+        yes
+    }
+
+    /// Turns state learning for unselected processes on or off (see `learns`).
+    pub fn set_learn_all(&mut self, on: bool) {
+        self.learn_all = on;
     }
 
     /// Evicts the object named by a Kernel-File `Close` (14) or Kernel-Registry `CloseKey` (13), or
