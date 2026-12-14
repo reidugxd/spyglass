@@ -33,6 +33,14 @@ cargo build --release
   Closing stdout (`| head`, `jq` exits) is a normal stop.
 - The ETW session (`Spyglass-Trace`) is always stopped on exit, Ctrl+C, console close and panic. `logman query -ets` shows nothing afterwards.
 
+## A killed spyglass leaves its session running
+
+A normal exit, Ctrl+C, closing the console and a panic all stop the ETW session `Spyglass-Trace`. A hard kill (Task Manager "End task", `taskkill /f`) skips every cleanup, so the session keeps running (and keeps costing a little CPU and memory) until the next start of spyglass, which recovers it automatically, or until you run:
+
+```
+spyglass --cleanup      # elevated; stops a leftover session, says what it did, exits 0 (also when there was nothing to clean)
+```
+
 ## Live terminal view (`--tui`)
 
 ```powershell

@@ -1,0 +1,411 @@
+//! The capture lifecycle that `spyglass` (CLI/TUI) and `spyglass-gui` share (M7 S2).
+//!
+//! [`Capture::start`] does, in this order: start the real-time session with the providers the
+//! requested ops need, seed the process table from a Toolhelp snapshot (AFTER the session is live,
+//! so anything that started in the gap is still in the queue and overrides the snapshot), then spawn
+//! the decode thread that feeds a [`Sink`]. [`Capture::stop`] (or dropping the value) stops the
+//! session first and then lets the decode thread drain what is already queued. The session is always
+//! stopped by name when a panic starts ([`install_panic_hook`]) and on [`cleanup_stale`].
+#![forbid(unsafe_code)]
+
+use etw_core::consumer::{Counters, EventStream};
+use etw_core::provider::{
+    FILE_EVENT_IDS_NO_STATUS, KERNEL_FILE, KERNEL_PROCESS, KERNEL_REGISTRY, Provider, process_kw,
+};
+use etw_core::session::{EtwStats, SessionConfig, query_session_by_name, stop_session_by_name};
+use etw_core::trace::{LiveTrace, ShutdownReport};
+use etw_core::winutil::{DosDevices, snapshot_processes};
+use etw_core::{GUID, elevation};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+use tracer_engine::filter::{PathFilter, ProcFilter};
+use tracer_engine::model::Kind;
+use tracer_engine::pipeline::{Sink, Worker, WorkerConfig, WorkerStats, run};
+use tracer_engine::state::State;
+
+/// The name of the one real-time session (CLAUDE.md 5.1).
+pub const SESSION_NAME: &str = "Spyglass-Trace";
+/// Default queue budget in MB (see `etw_core::queue`).
+pub const DEFAULT_QUEUE_MB: usize = 32;
+
+/// What to observe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpKind {
+    Proc,
+    Image,
+    File,
+    Reg,
+}
+
+/// How Kernel-File is enabled (see CLAUDE.md section 0: FILEIO always comes with an id filter).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FileFilter {
+    #[default]
+    Full,
+    NoStatus,
+    None,
+}
+
+/// Providers (with narrowed keyword masks) for the requested ops.
+pub fn providers_for(ops: &[OpKind], file_filter: FileFilter) -> Vec<Provider> {
+    let has = |k| ops.contains(&k);
+    let mut v = Vec::new();
+    // Kernel-Process (PROCESS) is always enabled: its Start/Stop events feed the process table
+    // that names the process of every file/image event. Image loads only on request.
+    let mut proc_kw = process_kw::PROCESS;
+    if has(OpKind::Image) {
+        proc_kw |= process_kw::IMAGE;
+    }
+    v.push(Provider {
+        keywords: proc_kw,
+        ..KERNEL_PROCESS
+    });
+    if has(OpKind::File) {
+        v.push(match file_filter {
+            FileFilter::Full => KERNEL_FILE,
+            FileFilter::NoStatus => Provider {
+                event_ids: FILE_EVENT_IDS_NO_STATUS,
+                ..KERNEL_FILE
+            },
+            FileFilter::None => Provider {
+                event_ids: &[],
+                ..KERNEL_FILE
+            },
+        });
+    }
+    if has(OpKind::Reg) {
+        v.push(KERNEL_REGISTRY);
+    }
+    v
+}
+
+#[derive(Debug, Clone)]
+pub struct CaptureConfig {
+    pub ops: Vec<OpKind>,
+    pub file_filter: FileFilter,
+    /// Process selection (empty = everything).
+    pub procs: ProcFilter,
+    pub children: bool,
+    pub path: PathFilter,
+    /// Emit raw TDH dumps instead of normalized events (debug).
+    pub raw: bool,
+    pub queue_mb: usize,
+    pub reg_data: bool,
+    /// Compact the process heap once a second (see BENCHMARKS section 10).
+    pub heap_compaction: bool,
+}
+
+impl Default for CaptureConfig {
+    fn default() -> Self {
+        CaptureConfig {
+            ops: vec![OpKind::Proc, OpKind::Image, OpKind::File, OpKind::Reg],
+            file_filter: FileFilter::Full,
+            procs: ProcFilter::default(),
+            children: false,
+            path: PathFilter::default(),
+            raw: false,
+            queue_mb: DEFAULT_QUEUE_MB,
+            reg_data: false,
+            heap_compaction: true,
+        }
+    }
+}
+
+type TuneWorker = Box<dyn FnOnce(&mut Worker, Arc<Counters>) + Send>;
+
+/// Optional extras for measurement and the CLI's diagnostics.
+#[derive(Default)]
+pub struct Hooks {
+    /// Hold the decode thread this long before it reads (`--debug-stall`).
+    pub decode_delay: Option<Duration>,
+    /// Called on the decode thread with the new worker and the session counters, before it runs
+    /// (monitors, attribution).
+    pub tune_worker: Option<TuneWorker>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CaptureError {
+    #[error(transparent)]
+    Etw(#[from] etw_core::Error),
+    #[error("process snapshot failed: {0}")]
+    Snapshot(etw_core::Error),
+    #[error("could not spawn the decode thread: {0}")]
+    Spawn(std::io::Error),
+    #[error("the decode thread panicked")]
+    DecodePanicked,
+    #[error("the capture was already stopped")]
+    AlreadyStopped,
+}
+
+/// Where the time went before events could flow (measured from the call to [`Capture::start`]).
+#[derive(Debug, Clone, Copy)]
+pub struct StartTimings {
+    pub started: Instant,
+    pub session_ready: Duration,
+    pub snapshot_done: Duration,
+}
+
+/// What a finished capture leaves behind.
+pub struct StopReport<T> {
+    pub shutdown: ShutdownReport,
+    pub worker: WorkerStats,
+    /// Whatever the sink factory returned next to the sink.
+    pub sink_extra: T,
+}
+
+/// A running capture. Dropping it stops it.
+pub struct Capture<T: Send + 'static = ()> {
+    trace: LiveTrace,
+    decode: Option<JoinHandle<(WorkerStats, T)>>,
+    counters: Arc<Counters>,
+    pub timings: StartTimings,
+}
+
+impl<T: Send + 'static> Capture<T> {
+    /// Starts the session, seeds the process table and spawns the decode thread. Blocks for a few
+    /// tens of milliseconds (a GUI calls it from a background thread). `make_sink` runs ON the decode
+    /// thread, so the sink need not be `Send`; whatever it returns next to the sink comes back in
+    /// [`StopReport::sink_extra`].
+    pub fn start(
+        cfg: CaptureConfig,
+        hooks: Hooks,
+        make_sink: impl FnOnce() -> (Box<dyn Sink>, T) + Send + 'static,
+    ) -> Result<Self, CaptureError> {
+        let started = Instant::now();
+        let mut ops = cfg.ops.clone();
+        ops.dedup();
+        let providers = providers_for(&ops, cfg.file_filter);
+        // Every enabled provider is forwarded to the decode thread.
+        let forward: Vec<GUID> = providers.iter().map(|p| p.guid).collect();
+        let stream = EventStream {
+            budget_bytes: cfg.queue_mb.saturating_mul(1024 * 1024),
+            forward,
+            exclude_pid: std::process::id(),
+        };
+        let (trace, rx) =
+            LiveTrace::start_streaming(&SessionConfig::new(SESSION_NAME), &providers, &stream)?;
+        let session_ready = started.elapsed();
+        let counters = trace.counters();
+
+        let mut state = State::new(DosDevices::load()).with_reg_data(cfg.reg_data);
+        match elevation::current_user_sid() {
+            Ok(sid) => state = state.with_user_sid(sid),
+            Err(e) => {
+                tracing::warn!(error = %e, "could not read the user SID; HKCU paths will show as HKU")
+            }
+        }
+        // On error `trace` drops here and stops the session.
+        state
+            .processes
+            .seed(snapshot_processes().map_err(CaptureError::Snapshot)?);
+        let snapshot_done = started.elapsed();
+
+        let kinds: Vec<Kind> = [
+            (OpKind::Proc, Kind::Process),
+            (OpKind::Image, Kind::Image),
+            (OpKind::File, Kind::File),
+            (OpKind::Reg, Kind::Registry),
+        ]
+        .into_iter()
+        .filter(|(op, _)| ops.contains(op))
+        .map(|(_, k)| k)
+        .collect();
+        let worker_cfg = WorkerConfig {
+            raw: cfg.raw,
+            filter: cfg.procs,
+            children: cfg.children,
+            path: cfg.path,
+            kinds,
+        };
+        let heap_compaction = cfg.heap_compaction;
+        let thread_counters = Arc::clone(&counters);
+        let decode = std::thread::Builder::new()
+            .name("spyglass-decode".into())
+            .spawn(move || {
+                if let Some(d) = hooks.decode_delay {
+                    std::thread::sleep(d);
+                }
+                let mut worker = Worker::new(worker_cfg, state);
+                worker.set_heap_compaction(heap_compaction);
+                if let Some(tune) = hooks.tune_worker {
+                    tune(&mut worker, thread_counters);
+                }
+                let (mut sink, extra) = make_sink();
+                run(&rx, &mut worker, sink.as_mut());
+                (worker.stats, extra)
+            })
+            .map_err(CaptureError::Spawn)?;
+
+        Ok(Capture {
+            trace,
+            decode: Some(decode),
+            counters,
+            timings: StartTimings {
+                started,
+                session_ready,
+                snapshot_done,
+            },
+        })
+    }
+
+    /// ETW-side and queue counters of the running session (cheap, lock-free).
+    pub fn counters(&self) -> Arc<Counters> {
+        Arc::clone(&self.counters)
+    }
+
+    /// The session ended without our asking (someone ran `logman stop`).
+    pub fn session_ended(&self) -> bool {
+        self.trace.is_finished()
+    }
+
+    /// The decode thread is gone (it panicked, or the queue closed).
+    pub fn decode_ended(&self) -> bool {
+        self.decode.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
+    /// Stops the session, then waits for the decode thread to drain what is queued.
+    pub fn stop(&mut self) -> Result<StopReport<T>, CaptureError> {
+        let handle = self.decode.take().ok_or(CaptureError::AlreadyStopped)?;
+        // The session must stop even if joining fails; `trace` also stops it on drop.
+        let shutdown = self.trace.shutdown();
+        let joined = handle.join();
+        let shutdown = shutdown?;
+        let (worker, sink_extra) = joined.map_err(|_| CaptureError::DecodePanicked)?;
+        Ok(StopReport {
+            shutdown,
+            worker,
+            sink_extra,
+        })
+    }
+}
+
+impl<T: Send + 'static> Drop for Capture<T> {
+    fn drop(&mut self) {
+        if self.decode.is_some() {
+            let _ = self.stop();
+        }
+    }
+}
+
+/// Stops the session by name before the default hook prints a panic message (unwinding then also
+/// runs `Drop`; stopping twice is harmless). A panic on the consumer thread is caught by the
+/// callback's backstop and must not kill the session.
+pub fn install_panic_hook() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if std::thread::current().name() != Some("etw-consumer") {
+            let _ = stop_session_by_name(SESSION_NAME);
+        }
+        previous(info);
+    }));
+}
+
+/// What [`cleanup_stale`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cleanup {
+    /// No session with our name existed.
+    NothingToClean,
+    /// A session was running (left by a killed process) and has been stopped.
+    Stopped {
+        /// ETW counters at the moment it was stopped (the final stop call may not return them).
+        stats: EtwStats,
+    },
+}
+
+/// Stops a `Spyglass-Trace` session left behind by a process that was killed without cleaning up.
+/// Needs the same rights as starting a session; without them the error is `AccessDenied`.
+pub fn cleanup_stale() -> Result<Cleanup, etw_core::Error> {
+    let Some(stats) = query_session_by_name(SESSION_NAME)? else {
+        return Ok(Cleanup::NothingToClean);
+    };
+    stop_session_by_name(SESSION_NAME)?;
+    Ok(Cleanup::Stopped { stats })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_ops_enable_all_three_providers() {
+        let p = providers_for(&CaptureConfig::default().ops, FileFilter::Full);
+        let names: Vec<_> = p.iter().map(|p| p.name).collect();
+        assert_eq!(
+            names,
+            [KERNEL_PROCESS.name, KERNEL_FILE.name, KERNEL_REGISTRY.name]
+        );
+    }
+
+    #[test]
+    fn process_provider_is_always_on_for_the_process_table() {
+        let p = providers_for(&[OpKind::Proc], FileFilter::Full);
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].keywords, process_kw::PROCESS);
+        // `-o file` alone still needs process starts to name the processes of file events.
+        let p = providers_for(&[OpKind::File], FileFilter::Full);
+        assert_eq!(p[0].name, KERNEL_PROCESS.name);
+        assert_eq!(
+            p[0].keywords,
+            process_kw::PROCESS,
+            "no image loads unless requested"
+        );
+        assert_eq!(p.len(), 2);
+        let p = providers_for(&[OpKind::Image], FileFilter::Full);
+        assert_eq!(p[0].keywords, process_kw::PROCESS | process_kw::IMAGE);
+        let p = providers_for(&[OpKind::Proc, OpKind::Image], FileFilter::Full);
+        assert_eq!(p[0].keywords, process_kw::PROCESS | process_kw::IMAGE);
+    }
+
+    #[test]
+    fn file_provider_filters_ids_and_status_is_optional() {
+        let file_of = |f| {
+            providers_for(&[OpKind::File], f)
+                .into_iter()
+                .find(|p| p.guid == KERNEL_FILE.guid)
+                .unwrap()
+        };
+        let with = file_of(FileFilter::Full);
+        assert!(with.event_ids.contains(&24) && with.event_ids.contains(&14));
+        let without = file_of(FileFilter::NoStatus);
+        assert!(!without.event_ids.contains(&24) && without.event_ids.contains(&14));
+        assert!(file_of(FileFilter::None).event_ids.is_empty());
+    }
+
+    #[test]
+    fn registry_provider_only_when_reg_is_requested() {
+        let names = |ops: &[OpKind]| -> Vec<&'static str> {
+            providers_for(ops, FileFilter::Full)
+                .iter()
+                .map(|p| p.name)
+                .collect()
+        };
+        assert!(!names(&[OpKind::Proc]).contains(&KERNEL_REGISTRY.name));
+        assert!(!names(&[OpKind::File]).contains(&KERNEL_REGISTRY.name));
+        assert!(names(&[OpKind::Reg]).contains(&KERNEL_REGISTRY.name));
+        assert!(!names(&[OpKind::Reg]).contains(&KERNEL_FILE.name));
+        assert!(
+            names(&[OpKind::Reg]).contains(&KERNEL_PROCESS.name),
+            "process names always available"
+        );
+    }
+
+    /// Needs an elevated shell: `cargo test -p tracer-capture -- --ignored`.
+    #[test]
+    #[ignore]
+    fn cleanup_stops_a_leaked_session_and_reports_nothing_otherwise() {
+        assert_eq!(cleanup_stale().unwrap(), Cleanup::NothingToClean);
+        let mut cap: Capture = Capture::start(CaptureConfig::default(), Hooks::default(), || {
+            struct Null;
+            impl Sink for Null {
+                fn emit(&mut self, _: tracer_engine::pipeline::Output) {}
+                fn idle(&mut self) {}
+            }
+            (Box::new(Null), ())
+        })
+        .unwrap();
+        assert!(matches!(cleanup_stale().unwrap(), Cleanup::Stopped { .. }));
+        assert!(cap.session_ended() || cap.decode_ended() || cap.stop().is_ok());
+        assert_eq!(cleanup_stale().unwrap(), Cleanup::NothingToClean);
+    }
+}

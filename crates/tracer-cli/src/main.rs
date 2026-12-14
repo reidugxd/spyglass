@@ -4,15 +4,8 @@ mod output;
 
 use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
-use etw_core::consumer::EventStream;
-use etw_core::provider::{
-    FILE_EVENT_IDS_NO_STATUS, KERNEL_FILE, KERNEL_PROCESS, KERNEL_REGISTRY, Provider, process_kw,
-};
-use etw_core::session::{SessionConfig, stop_session_by_name};
 use etw_core::time::filetime_to_rfc3339;
-use etw_core::trace::LiveTrace;
-use etw_core::winutil::{DosDevices, snapshot_processes};
-use etw_core::{GUID, console, elevation};
+use etw_core::{console, elevation};
 use output::{Format, StdoutSink, Style};
 use std::fs::File;
 use std::io::IsTerminal;
@@ -22,14 +15,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tracer_engine::filter::{PathFilter, ProcFilter};
-use tracer_engine::model::Kind;
-use tracer_engine::pipeline::{Sink, Worker, WorkerConfig, WorkerStats, run};
-use tracer_engine::state::State;
+use tracer_engine::pipeline::{Sink, WorkerStats};
 use tracer_view::{Status, ViewConfig, ViewSink, ViewState, shared};
 
-const SESSION_NAME: &str = "Spyglass-Trace";
-/// Default queue budget in MB (see `etw_core::queue`).
-const DEFAULT_QUEUE_MB: usize = 32;
+use tracer_capture::{Capture, CaptureConfig, DEFAULT_QUEUE_MB, Hooks, SESSION_NAME};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum OpKind {
@@ -102,6 +91,11 @@ struct Cli {
     /// pause/scroll, inline filter box. Press ? inside for the keys. Needs a terminal.
     #[arg(long, conflicts_with_all = ["json", "raw", "output"])]
     tui: bool,
+
+    /// Stop a `Spyglass-Trace` session left behind by a killed process, report what was done and
+    /// exit (0 also when there was nothing to clean). Needs an elevated terminal.
+    #[arg(long, conflicts_with_all = ["tui", "json", "raw", "output", "debug_view_sink", "procs", "duration", "stats"])]
+    cleanup: bool,
 
     /// Measurement aid: feed the same `ViewSink` as `--tui` and read the view state like a
     /// renderer would (a snapshot at 30 Hz, a tick per second), without a terminal. Output is
@@ -182,37 +176,48 @@ fn main() -> ExitCode {
     }
 }
 
-/// Providers (with narrowed keyword masks) for the requested ops.
-fn providers_for(ops: &[OpKind], file_filter: FileFilter) -> Vec<Provider> {
-    let has = |k| ops.contains(&k);
-    let mut v = Vec::new();
-    // Kernel-Process (PROCESS) is always enabled: its Start/Stop events feed the process table
-    // that names the process of every file/image event. Image loads only on request.
-    let mut proc_kw = process_kw::PROCESS;
-    if has(OpKind::Image) {
-        proc_kw |= process_kw::IMAGE;
+impl From<OpKind> for tracer_capture::OpKind {
+    fn from(k: OpKind) -> Self {
+        match k {
+            OpKind::Proc => Self::Proc,
+            OpKind::Image => Self::Image,
+            OpKind::File => Self::File,
+            OpKind::Reg => Self::Reg,
+        }
     }
-    v.push(Provider {
-        keywords: proc_kw,
-        ..KERNEL_PROCESS
-    });
-    if has(OpKind::File) {
-        v.push(match file_filter {
-            FileFilter::Full => KERNEL_FILE,
-            FileFilter::NoStatus => Provider {
-                event_ids: FILE_EVENT_IDS_NO_STATUS,
-                ..KERNEL_FILE
-            },
-            FileFilter::None => Provider {
-                event_ids: &[],
-                ..KERNEL_FILE
-            },
-        });
+}
+
+impl From<FileFilter> for tracer_capture::FileFilter {
+    fn from(f: FileFilter) -> Self {
+        match f {
+            FileFilter::Full => Self::Full,
+            FileFilter::NoStatus => Self::NoStatus,
+            FileFilter::None => Self::None,
+        }
     }
-    if has(OpKind::Reg) {
-        v.push(KERNEL_REGISTRY);
+}
+
+/// `spyglass --cleanup`.
+fn run_cleanup() -> Result<ExitCode> {
+    use tracer_capture::{Cleanup, cleanup_stale};
+    match cleanup_stale() {
+        Ok(Cleanup::NothingToClean) => {
+            eprintln!("spyglass: no session '{SESSION_NAME}' is running; nothing to clean");
+            Ok(ExitCode::SUCCESS)
+        }
+        Ok(Cleanup::Stopped { stats }) => {
+            eprintln!(
+                "spyglass: stopped the leftover session '{SESSION_NAME}' (it had lost {} events, {} real-time buffers)",
+                stats.events_lost, stats.realtime_buffers_lost
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(etw_core::Error::AccessDenied { .. }) => {
+            eprintln!("Spyglass needs an elevated (Administrator) terminal to stop an ETW session");
+            Ok(ExitCode::from(2))
+        }
+        Err(e) => Err(e).context("stopping the leftover session"),
     }
-    v
 }
 
 fn run_cli() -> Result<ExitCode> {
@@ -221,6 +226,10 @@ fn run_cli() -> Result<ExitCode> {
         .init();
     let cli = Cli::parse();
     let t_main = Instant::now();
+
+    if cli.cleanup {
+        return run_cleanup();
+    }
 
     if !elevation::is_elevated()? {
         eprintln!(
@@ -231,25 +240,13 @@ fn run_cli() -> Result<ExitCode> {
 
     console::install_ctrl_handler()?;
 
-    // Panic hook: stop the session by name before the default hook prints the message.
-    // (Unwinding then also runs Drop; stopping twice is harmless.) A panic on the consumer
-    // thread is caught by the callback's backstop and must not kill the session.
-    let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        if std::thread::current().name() != Some("etw-consumer") {
-            let _ = stop_session_by_name(SESSION_NAME);
-        }
-        previous(info);
-    }));
+    tracer_capture::install_panic_hook();
 
     if cli.reg_data {
         eprintln!("spyglass: warning: registry value data is not provided by this Windows build");
     }
     let mut ops = cli.ops.clone();
     ops.dedup();
-    let providers = providers_for(&ops, cli.file_filter);
-    // Every enabled provider is forwarded to the decode thread.
-    let forward: Vec<GUID> = providers.iter().map(|p| p.guid).collect();
 
     // Open the output file BEFORE the session starts so a bad path fails fast (exit 1) and no
     // session has to be torn down for it.
@@ -269,37 +266,7 @@ fn run_cli() -> Result<ExitCode> {
         None => None,
     };
 
-    let _cleanup = CleanupGuard; // declared before `trace` so it drops after it
-    let cfg = SessionConfig::new(SESSION_NAME);
-    let stream = EventStream {
-        budget_bytes: cli.channel_capacity.saturating_mul(1024 * 1024),
-        forward,
-        exclude_pid: std::process::id(),
-    };
-    let (mut trace, rx) = LiveTrace::start_streaming(&cfg, &providers, &stream)?;
-    let mem_log =
-        mem_log_file.map(|f| memlog::MemLog::new(f, trace.counters(), cli.output.clone()));
-    let started = Instant::now();
-    let session_ready = started.duration_since(t_main);
-    eprintln!("spyglass: session '{SESSION_NAME}' running (Ctrl+C to stop)");
-
-    if cli.debug_panic {
-        panic!("--debug-panic: forced panic to verify session cleanup");
-    }
-
-    // Seed the process table AFTER the session is live: anything that started in the gap is
-    // still in the channel and overrides the snapshot.
-    let mut state = State::new(DosDevices::load()).with_reg_data(cli.reg_data);
-    match elevation::current_user_sid() {
-        Ok(sid) => state = state.with_user_sid(sid),
-        Err(e) => {
-            tracing::warn!(error = %e, "could not read the user SID; HKCU paths will show as HKU")
-        }
-    }
-    state
-        .processes
-        .seed(snapshot_processes().context("process snapshot")?);
-
+    let _cleanup = CleanupGuard; // declared before `capture` so it drops after it
     let stdout_is_tty = std::io::stdout().is_terminal();
     if cli.tui && !stdout_is_tty {
         anyhow::bail!("--tui needs a terminal on standard output (use --json for pipes)");
@@ -311,7 +278,6 @@ fn run_cli() -> Result<ExitCode> {
         }))
     });
     let queue_gauge = Arc::new(AtomicUsize::new(0));
-    let snapshot_done = t_main.elapsed();
     let format = if cli.json || cli.output.is_some() || !stdout_is_tty {
         Format::Json
     } else {
@@ -326,40 +292,27 @@ fn run_cli() -> Result<ExitCode> {
         },
         all: cli.all,
     };
-    let mut kinds = Vec::new();
-    for (op, kind) in [
-        (OpKind::Proc, Kind::Process),
-        (OpKind::Image, Kind::Image),
-        (OpKind::File, Kind::File),
-        (OpKind::Reg, Kind::Registry),
-    ] {
-        if ops.contains(&op) {
-            kinds.push(kind);
-        }
-    }
-    let worker_cfg = WorkerConfig {
-        raw: cli.raw,
-        filter: ProcFilter::new(&cli.procs),
+    let capture_cfg = CaptureConfig {
+        ops: ops.iter().copied().map(Into::into).collect(),
+        file_filter: cli.file_filter.into(),
+        procs: ProcFilter::new(&cli.procs),
         children: cli.children,
         path: PathFilter::new(cli.path.as_deref()),
-        kinds,
+        raw: cli.raw,
+        queue_mb: cli.channel_capacity,
+        reg_data: cli.reg_data,
+        heap_compaction: !cli.no_heap_compact,
     };
     let raw = cli.raw;
     let want_stats = cli.stats;
-    let heap_compact = !cli.no_heap_compact;
-    let stall = cli.debug_stall.map(std::time::Duration::from_secs);
     let view_for_decode = view.clone();
     let gauge = Arc::clone(&queue_gauge);
     let tui_mode = cli.tui || cli.debug_view_sink;
-    let decode = std::thread::Builder::new()
-        .name("spyglass-decode".into())
-        .spawn(move || -> (WorkerStats, u64, bool) {
-            if let Some(d) = stall {
-                std::thread::sleep(d);
-            }
-            let mut worker = Worker::new(worker_cfg, state);
-            worker.set_heap_compaction(heap_compact);
-            match mem_log {
+    let output_path = cli.output.clone();
+    let hooks = Hooks {
+        decode_delay: cli.debug_stall.map(Duration::from_secs),
+        tune_worker: Some(Box::new(move |worker, counters| {
+            match mem_log_file.map(|f| memlog::MemLog::new(f, counters, output_path)) {
                 Some(mut log) => worker.set_monitor(move |t| {
                     gauge.store(t.queue_bytes, Ordering::Relaxed);
                     log.log(t);
@@ -376,23 +329,28 @@ fn run_cli() -> Result<ExitCode> {
                 None if want_stats => worker.enable_attribution(),
                 None => {}
             }
-            let (mut sink, hidden, failed): (Box<dyn Sink>, Arc<AtomicU64>, Arc<AtomicBool>) =
-                match view_for_decode {
-                    Some(v) => (Box::new(ViewSink::new(v)), Arc::default(), Arc::default()),
-                    None => make_sink(out_file, format, style, raw),
-                };
-            run(&rx, &mut worker, sink.as_mut());
-            (
-                worker.stats,
-                hidden.load(Ordering::Relaxed),
-                failed.load(Ordering::Relaxed),
-            )
-        })
-        .context("spawning the decode thread")?;
+        })),
+    };
+    let mut capture = Capture::start(capture_cfg, hooks, move || {
+        let (sink, hidden, failed): (Box<dyn Sink>, Arc<AtomicU64>, Arc<AtomicBool>) =
+            match view_for_decode {
+                Some(v) => (Box::new(ViewSink::new(v)), Arc::default(), Arc::default()),
+                None => make_sink(out_file, format, style, raw),
+            };
+        (sink, (hidden, failed))
+    })?;
+    let started = capture.timings.started;
+    let session_ready = started.duration_since(t_main) + capture.timings.session_ready;
+    let snapshot_done = started.duration_since(t_main) + capture.timings.snapshot_done;
+    eprintln!("spyglass: session '{SESSION_NAME}' running (Ctrl+C to stop)");
+
+    if cli.debug_panic {
+        panic!("--debug-panic: forced panic to verify session cleanup");
+    }
 
     let deadline = cli.duration.map(|s| started + Duration::from_secs(s));
     if let Some(shared_view) = view.as_ref().filter(|_| cli.tui) {
-        let counters = trace.counters();
+        let counters = capture.counters();
         let gauge = Arc::clone(&queue_gauge);
         let budget = cli.channel_capacity.saturating_mul(1024 * 1024);
         let status = move || Status {
@@ -411,15 +369,15 @@ fn run_cli() -> Result<ExitCode> {
             !console::shutdown_requested()
                 && deadline.is_none_or(|d| Instant::now() < d)
                 && !cli.stop_file.as_deref().is_some_and(|f| f.exists())
-                && !decode.is_finished()
-                && !trace.is_finished()
+                && !capture.decode_ended()
+                && !capture.session_ended()
         });
         // The terminal is restored by now, so these messages are readable.
         result.context("the terminal UI failed")?;
-        if decode.is_finished() {
+        if capture.decode_ended() {
             anyhow::bail!("the decode thread stopped unexpectedly (see the panic message above)");
         }
-        if trace.is_finished() {
+        if capture.session_ended() {
             anyhow::bail!(
                 "the ETW session '{SESSION_NAME}' was stopped by another process (a second spyglass or `logman stop`?)"
             );
@@ -439,12 +397,12 @@ fn run_cli() -> Result<ExitCode> {
                 }
                 std::hint::black_box(g.snapshot(50));
             }
-            if decode.is_finished() {
+            if capture.decode_ended() {
                 anyhow::bail!(
                     "the decode thread stopped unexpectedly (see the panic message above)"
                 );
             }
-            if trace.is_finished() {
+            if capture.session_ended() {
                 anyhow::bail!(
                     "the ETW session '{SESSION_NAME}' was stopped by another process (a second spyglass or `logman stop`?)"
                 );
@@ -455,10 +413,12 @@ fn run_cli() -> Result<ExitCode> {
 
     // Stop the session, then let the decode thread drain what is already queued: the channel
     // disconnects when the consumer releases the callback context.
-    let report = trace.shutdown()?;
-    let (worker_stats, hidden, output_failed) = decode
-        .join()
-        .map_err(|_| anyhow::anyhow!("the decode thread panicked"))?;
+    let report = capture.stop()?;
+    let (hidden, output_failed) = (
+        report.sink_extra.0.load(Ordering::Relaxed),
+        report.sink_extra.1.load(Ordering::Relaxed),
+    );
+    let worker_stats = report.worker;
     let elapsed = started.elapsed().as_secs_f64();
 
     if cli.stats {
@@ -474,7 +434,13 @@ fn run_cli() -> Result<ExitCode> {
                 d.as_secs_f64() * 1000.0
             ))
         );
-        print_stats(&report.counts, report.etw, &worker_stats, hidden, elapsed);
+        print_stats(
+            &report.shutdown.counts,
+            report.shutdown.etw,
+            &worker_stats,
+            hidden,
+            elapsed,
+        );
     }
     if output_failed {
         // The error itself was printed when it happened; the data written is incomplete.
@@ -686,67 +652,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_ops_enable_all_three_providers() {
-        let cli = Cli::parse_from(["spyglass"]);
-        let p = providers_for(&cli.ops, FileFilter::Full);
-        let names: Vec<_> = p.iter().map(|p| p.name).collect();
-        assert_eq!(
-            names,
-            [KERNEL_PROCESS.name, KERNEL_FILE.name, KERNEL_REGISTRY.name]
-        );
-    }
-
-    #[test]
-    fn process_provider_is_always_on_for_the_process_table() {
-        let p = providers_for(&[OpKind::Proc], FileFilter::Full);
-        assert_eq!(p.len(), 1);
-        assert_eq!(p[0].keywords, process_kw::PROCESS);
-        // `-o file` alone still needs process starts to name the processes of file events.
-        let p = providers_for(&[OpKind::File], FileFilter::Full);
-        assert_eq!(p[0].name, KERNEL_PROCESS.name);
-        assert_eq!(
-            p[0].keywords,
-            process_kw::PROCESS,
-            "no image loads unless requested"
-        );
-        assert_eq!(p.len(), 2);
-        let p = providers_for(&[OpKind::Image], FileFilter::Full);
-        assert_eq!(p[0].keywords, process_kw::PROCESS | process_kw::IMAGE);
-        let p = providers_for(&[OpKind::Proc, OpKind::Image], FileFilter::Full);
-        assert_eq!(p[0].keywords, process_kw::PROCESS | process_kw::IMAGE);
-    }
-
-    #[test]
-    fn file_provider_filters_ids_and_status_is_optional() {
-        let file_of = |f| {
-            providers_for(&[OpKind::File], f)
-                .into_iter()
-                .find(|p| p.guid == KERNEL_FILE.guid)
-                .unwrap()
-        };
-        let with = file_of(FileFilter::Full);
-        assert!(with.event_ids.contains(&24) && with.event_ids.contains(&14));
-        let without = file_of(FileFilter::NoStatus);
-        assert!(!without.event_ids.contains(&24) && without.event_ids.contains(&14));
-        assert!(file_of(FileFilter::None).event_ids.is_empty());
-    }
-
-    #[test]
-    fn registry_provider_only_when_reg_is_requested() {
-        let names = |ops: &[OpKind]| -> Vec<&'static str> {
-            providers_for(ops, FileFilter::Full)
-                .iter()
-                .map(|p| p.name)
-                .collect()
-        };
-        assert!(!names(&[OpKind::Proc]).contains(&KERNEL_REGISTRY.name));
-        assert!(!names(&[OpKind::File]).contains(&KERNEL_REGISTRY.name));
-        assert!(names(&[OpKind::Reg]).contains(&KERNEL_REGISTRY.name));
-        assert!(!names(&[OpKind::Reg]).contains(&KERNEL_FILE.name));
-        assert!(
-            names(&[OpKind::Reg]).contains(&KERNEL_PROCESS.name),
-            "process names always available"
-        );
+    fn cleanup_is_a_standalone_visible_command() {
+        use clap::CommandFactory;
+        assert!(Cli::parse_from(["spyglass", "--cleanup"]).cleanup);
+        assert!(!Cli::parse_from(["spyglass"]).cleanup);
+        assert!(Cli::try_parse_from(["spyglass", "--cleanup", "--tui"]).is_err());
+        assert!(Cli::try_parse_from(["spyglass", "--cleanup", "-p", "x.exe"]).is_err());
+        let cmd = Cli::command();
+        let arg = cmd
+            .get_arguments()
+            .find(|a| a.get_id() == "cleanup")
+            .unwrap();
+        assert!(!arg.is_hide_set(), "--cleanup must appear in --help");
     }
 
     #[test]

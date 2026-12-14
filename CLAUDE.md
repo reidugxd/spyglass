@@ -176,6 +176,7 @@ spyglass/
 ├── docs/ARCHITECTURE.md  docs/ETW-NOTES.md  docs/BENCHMARKS.md
 ├── bench/                     # bench.ps1 + README + results/<date>/ (scrubbed summaries only)
 ├── crates/
+│   ├── tracer-capture/        # (M7 S2) capture lifecycle shared by CLI and GUI: providers_for, Capture::start/stop, panic hook, cleanup_stale
 │   ├── etw-core/              # REUSABLE, knows nothing about "spyglass"; ALL FFI lives here
 │   │   └── src/ lib.rs error.rs elevation.rs (is_elevated, current_user_sid)
 │   │            session.rs (Session, stop_session_by_name, event-id filter)
@@ -383,6 +384,7 @@ spyglass [OPTIONS]
       --raw                  debug: dump every event with its decoded TDH properties
   -d, --duration <SECS>      stop automatically
       --stats                counters at exit: ETW lost, queue peak, decode us/event, tables, memory
+      --cleanup              stop a leftover Spyglass-Trace session (killed process), report, exit 0 (also when none)
       --tui                  live terminal view (needs a TTY; conflicts with --json/--raw/--output), see README
   hidden: --tui-store <MB>, --debug-stall <SECS>, --debug-panic, --file-filter <full|no-status|none>, --channel-capacity <MB>, --stop-file <FILE>, --reg-data
 ```

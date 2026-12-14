@@ -1658,6 +1658,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e1c906769ad99c88eaa54e728060edef082f8e358ff32030cb7c7d315e81109"
 
 [[package]]
+name = "tracer-capture"
+version = "0.1.0"
+dependencies = [
+ "etw-core",
+ "thiserror 2.0.21",
+ "tracer-engine",
+ "tracing",
+]
+
+[[package]]
 name = "tracer-cli"
 version = "0.1.0"
 dependencies = [
@@ -1669,6 +1679,7 @@ dependencies = [
  "etw-core",
  "serde_json",
  "terminal_size",
+ "tracer-capture",
  "tracer-engine",
  "tracer-tui",
  "tracer-view",

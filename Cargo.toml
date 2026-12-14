@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/etw-core", "crates/tracer-engine", "crates/tracer-cli", "crates/tracer-view"]
+members = ["crates/etw-core", "crates/tracer-engine", "crates/tracer-capture", "crates/tracer-cli", "crates/tracer-view"]
 
 [workspace.package]
 version = "0.1.0"

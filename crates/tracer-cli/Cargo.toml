@@ -17,6 +17,7 @@ mem-profile = []
 [dependencies]
 etw-core = { path = "../etw-core" }
 tracer-engine = { path = "../tracer-engine" }
+tracer-capture = { path = "../tracer-capture" }
 tracer-view = { path = "../tracer-view" }
 tracer-tui = { path = "../tracer-tui" }
 serde_json.workspace = true

@@ -1,0 +1,13 @@
+[package]
+name = "tracer-capture"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The capture lifecycle shared by the Spyglass front ends: start the ETW session, seed the process table, run the decode thread, stop everything in order, clean up a stale session. No drawing, no argument parsing."
+
+[dependencies]
+etw-core = { path = "../etw-core" }
+tracer-engine = { path = "../tracer-engine" }
+thiserror.workspace = true
+tracing.workspace = true
