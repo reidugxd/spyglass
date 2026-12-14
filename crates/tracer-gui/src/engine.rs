@@ -278,7 +278,11 @@ impl Engine {
         let mut q: Vec<String> = self
             .targets
             .lock()
-            .map(|t| t.iter().map(|t| format!("p:{t}")).collect())
+            .map(|t| {
+                t.iter()
+                    .map(|t| tracer_view::filter::proc_term(t))
+                    .collect()
+            })
             .unwrap_or_default();
         if let Ok(u) = self.user_query.lock() {
             q.push(u.clone());

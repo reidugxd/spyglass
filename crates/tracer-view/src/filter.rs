@@ -135,6 +135,46 @@ fn contains_ci(hay: &str, needle: &str) -> bool {
     n.len() <= h.len() && h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
 }
 
+/// Splits a query into terms at whitespace; double quotes group words, so `p:"My App.exe"` and
+/// `"Program Files"` stay one term. The quote characters themselves are dropped.
+fn terms(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    let mut any = false;
+    for c in text.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                any = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if any {
+                    out.push(std::mem::take(&mut cur));
+                    any = false;
+                }
+            }
+            c => {
+                cur.push(c);
+                any = true;
+            }
+        }
+    }
+    if any {
+        out.push(cur);
+    }
+    out
+}
+
+/// Writes `name` as a `p:` term, quoted when it contains whitespace.
+pub fn proc_term(name: &str) -> String {
+    if name.contains(char::is_whitespace) {
+        format!("p:\"{name}\"")
+    } else {
+        format!("p:{name}")
+    }
+}
+
 impl ViewFilter {
     /// Replaces the query text and re-parses it. Unknown `k:` words are ignored.
     pub fn set_query(&mut self, text: &str) {
@@ -145,7 +185,7 @@ impl ViewFilter {
         self.ops.clear();
         self.query_kinds = None;
         self.query_failures = false;
-        for term in text.split_whitespace() {
+        for term in terms(text) {
             let lower = term.to_ascii_lowercase();
             if lower == "!fail" || lower == "!failed" {
                 self.query_failures = true;
@@ -312,6 +352,23 @@ mod tests {
         let mut g = ViewFilter::default();
         g.set_query("!fail");
         assert!(g.matches(&bad) && !g.matches(&ok));
+    }
+
+    #[test]
+    fn quoted_terms_keep_spaces_and_targets_with_spaces_round_trip() {
+        assert_eq!(
+            terms(r#"p:"My App.exe" "Program Files" x"#),
+            vec!["p:My App.exe", "Program Files", "x"]
+        );
+        let mut f = ViewFilter::default();
+        f.set_query(&format!(
+            "{} {}",
+            proc_term("My App.exe"),
+            proc_term("a.exe")
+        ));
+        assert_eq!(f.procs, vec!["my app.exe", "a.exe"]);
+        assert!(f.matches(&ev(Kind::File, Op::Read, "C:\\a", None)), "a.exe");
+        assert_eq!(proc_term("x.exe"), "p:x.exe");
     }
 
     #[test]

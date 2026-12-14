@@ -196,10 +196,7 @@ impl App {
                 let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
                 if enter {
                     let name = self.target_text.trim().to_owned();
-                    if !name.is_empty()
-                        && !name.contains(char::is_whitespace)
-                        && !targets.contains(&name)
-                    {
+                    if !name.is_empty() && !targets.iter().any(|x| x.eq_ignore_ascii_case(&name)) {
                         let mut t = targets.clone();
                         t.push(name);
                         self.engine.set_targets(t);
@@ -647,9 +644,7 @@ impl App {
                 .lock()
                 .map(|t| t.clone())
                 .unwrap_or_default();
-            if !t.iter().any(|x| x.eq_ignore_ascii_case(&name))
-                && !name.contains(char::is_whitespace)
-            {
+            if !t.iter().any(|x| x.eq_ignore_ascii_case(&name)) {
                 t.push(name);
                 self.engine.set_targets(t);
             }
