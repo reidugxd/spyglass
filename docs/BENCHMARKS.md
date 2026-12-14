@@ -372,3 +372,6 @@ Not done: a smaller default budget (a decision for the owner: 64 MB means "up to
 ## 12. M6 view layer (release, synthetic; `cargo test --release -p tracer-view throughput -- --ignored --nocapture`, 2026-12-14)
 2,000,000 events pushed into `ViewState` with a live two-term filter: **4.0M events/s (0.25 us each)**; `snapshot(50)` **5.4 us**; changing the filter (rebuild of the index and the aggregates over 160,717 stored events) **6.5 ms**.
 The TUI needs 10k events/s and 30 snapshots/s, so the view layer uses well under 1 % of a core at that rate. NOT measured: the terminal's own rendering cost on a real console, and RAM of `--tui` in a long run (the store is capped at 32 MB by default, so expect 32 MB + the usual 10-20 MB).
+
+Known limits of the view layer (from the M6 code review, kept on purpose): events that the live filter hides still use the 32 MB store (so with successful `OpenKey` hidden, the visible history is shorter than
+the budget suggests); a filter edit rebuilds the index while holding the view lock (about 6.5 ms per 160k stored events, during which the decode thread waits; the queue holds 64 MB, so this is far from a drop).

@@ -99,7 +99,11 @@ impl ViewFilter {
             let lower = term.to_ascii_lowercase();
             if lower == "!fail" || lower == "!failed" {
                 self.query_failures = true;
-            } else if let Some(v) = lower.strip_prefix("p:") {
+            } else if let Some(v) = lower
+                .strip_prefix("p:")
+                .filter(|v| !v.starts_with(['\\', '/']))
+            {
+                // `p:\games` is a path on drive P:, not a process term.
                 if !v.is_empty() {
                     self.procs.push(v.to_owned());
                 }
@@ -208,6 +212,14 @@ mod tests {
         let mut g = ViewFilter::default();
         g.set_query("!fail");
         assert!(g.matches(&bad) && !g.matches(&ok));
+    }
+
+    #[test]
+    fn a_drive_letter_path_is_not_a_process_term() {
+        let mut f = ViewFilter::default();
+        f.set_query("P:\\games");
+        assert!(f.matches(&ev(Kind::File, Op::Open, "P:\\Games\\x", None)));
+        assert!(!f.matches(&ev(Kind::File, Op::Open, "C:\\a", None)));
     }
 
     #[test]

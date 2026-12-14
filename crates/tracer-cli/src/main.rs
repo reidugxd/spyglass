@@ -358,9 +358,14 @@ fn run_cli() -> Result<ExitCode> {
                     gauge.store(t.queue_bytes, Ordering::Relaxed);
                     log.log(t);
                 }),
-                None if tui_mode => worker.set_monitor(move |t| {
-                    gauge.store(t.queue_bytes, Ordering::Relaxed);
-                }),
+                None if tui_mode => {
+                    worker.set_monitor(move |t| {
+                        gauge.store(t.queue_bytes, Ordering::Relaxed);
+                    });
+                    if want_stats {
+                        worker.enable_attribution();
+                    }
+                }
                 // --stats names the busiest second: that needs the per-event attribution.
                 None if want_stats => worker.enable_attribution(),
                 None => {}

@@ -190,8 +190,8 @@ spyglass/
 │   │              decode_ceiling (#[ignore], synthetic release ceiling)
 │   │              live_admin live_files live_registry (#[ignore], admin)
 │   ├── tracer-cli/            # binary `spyglass` (main.rs, output.rs)
-│   ├── tracer-view/           # (Milestone 6) shared view layer, no drawing: event store, filters, aggregates, styling data
-│   ├── tracer-tui/            # (Milestone 6) ratatui renderer over tracer-view; not created yet
+│   ├── tracer-view/           # (M6, done) shared view layer, no drawing: event store, filters, aggregates, scroll/pause, styling data
+│   ├── tracer-tui/            # (M6, done) ratatui renderer over tracer-view (`spyglass --tui`)
 │   └── tracer-gui/            # (Milestone 7) desktop window, binary `spyglass-gui`; not created yet
 └── .github/workflows/ci.yml   # windows-latest: fmt, clippy, test
 ```
@@ -382,7 +382,8 @@ spyglass [OPTIONS]
       --raw                  debug: dump every event with its decoded TDH properties
   -d, --duration <SECS>      stop automatically
       --stats                counters at exit: ETW lost, queue peak, decode us/event, tables, memory
-  hidden: --debug-panic, --file-filter <full|no-status|none>, --channel-capacity <MB>, --stop-file <FILE>, --reg-data
+      --tui                  live terminal view (needs a TTY; conflicts with --json/--raw/--output), see README
+  hidden: --tui-store <MB>, --debug-stall <SECS>, --debug-panic, --file-filter <full|no-status|none>, --channel-capacity <MB>, --stop-file <FILE>, --reg-data
 ```
 
 A filter expression language is post-MVP.

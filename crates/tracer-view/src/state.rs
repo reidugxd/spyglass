@@ -180,7 +180,13 @@ impl ViewState {
         }
     }
     pub fn resume(&mut self) {
-        self.paused_at = None;
+        // A scrolled-back viewport must not jump by what arrived during the pause.
+        if let Some(limit) = self.paused_at.take()
+            && self.scroll_back > 0
+        {
+            let before = self.filtered.partition_point(|s| *s < limit);
+            self.scroll_back += self.filtered.len() - before;
+        }
     }
     pub fn toggle_pause(&mut self) {
         if self.is_paused() {
@@ -330,6 +336,19 @@ mod tests {
         assert_eq!(before, after);
         s.follow();
         assert!(s.snapshot(3).following);
+    }
+
+    #[test]
+    fn resuming_while_scrolled_back_keeps_the_viewport_still() {
+        let mut s = state();
+        fill(&mut s, 20);
+        s.scroll_up(5);
+        s.pause();
+        let before: Vec<_> = s.snapshot(3).rows.iter().map(|r| r.seq).collect();
+        fill(&mut s, 40);
+        s.resume();
+        let after: Vec<_> = s.snapshot(3).rows.iter().map(|r| r.seq).collect();
+        assert_eq!(before, after);
     }
 
     #[test]

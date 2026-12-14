@@ -49,10 +49,7 @@ pub fn kind_label(k: Kind) -> &'static str {
 
 /// `true` when the event carries no status or a successful one.
 pub fn succeeded(e: &Event) -> bool {
-    e.detail
-        .get("status")
-        .and_then(|s| s.as_str())
-        .is_none_or(|s| s == SUCCESS)
+    failure_label(e).is_none()
 }
 
 /// Failure text for the result column (`OBJECT_NAME_NOT_FOUND`, `0xc0000123`, `no status`).
@@ -151,6 +148,14 @@ pub(crate) mod tests {
         assert!(succeeded(&ok) && failure_label(&ok).is_none());
         assert_eq!(severity(&bad), Severity::Failure);
         assert_eq!(failure_label(&bad).as_deref(), Some("0xc0000034"));
+    }
+
+    #[test]
+    fn a_null_status_is_a_failure_for_every_consumer() {
+        let mut e = ev(Kind::File, Op::Create, "C:\\a", None);
+        e.detail.insert("status".into(), json!(null));
+        assert!(!succeeded(&e));
+        assert_eq!(severity(&e), Severity::Failure);
     }
 
     #[test]
