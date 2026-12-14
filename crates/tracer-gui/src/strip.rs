@@ -1,12 +1,20 @@
 //! The thermal strip: the window's one bold element. One lane per monitored target, the last 60
-//! seconds from left to right in 250 ms cells, coloured by events per second on the thermal ramp
-//! (logarithmic). Hovering reads a cell out; clicking jumps the table to that moment. It is the
-//! only thing in the window that moves: it advances one cell every 250 ms, never between cells.
+//! seconds from left to right, a cell every 250 ms, coloured on the thermal ramp (logarithmic) by
+//! the TRUE event rate over the second ending at that cell: a sliding window sampled every 250 ms,
+//! computed from events binned by their own ETW timestamps. Nothing is invented: a cell with no
+//! events is empty, and what ETW has not delivered yet is drawn as such.
+//!
+//! * Recorded time has a dark track; time when nothing was being recorded (before the capture
+//!   started, while stopped) has no track at all, only the surface: "not recording", never zero.
+//! * The newest cells (ETW delivers in batches about a second apart) are "pending": faded and
+//!   hatched, because their count is still growing.
+//! * Hovering reads a cell out; clicking a recorded cell jumps the table to that moment.
+//! * It is the only thing in the window that moves: it advances one cell every 250 ms.
 
 use crate::theme::{self, P};
-use eframe::egui::{self, Align2, Rect, Sense, Stroke, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, Rect, Sense, Stroke, pos2, vec2};
 use std::time::Duration;
-use tracer_view::heat::{BUCKET_MS, BUCKETS, bucket_start, rate};
+use tracer_view::heat::{BUCKET_MS, BUCKETS, Span, bucket_start, rate, recorded, window_rate};
 use tracer_view::{Shared, lock};
 
 const TICKS_PER_BUCKET: i64 = BUCKET_MS * 10_000;
@@ -16,13 +24,15 @@ const AXIS_HEIGHT: f32 = 18.0;
 pub struct StripOut {
     /// The FILETIME of the clicked cell (its middle).
     pub clicked: Option<i64>,
-    /// Any lane has activity in the window (the strip has something to scroll).
+    /// The strip has something to advance: heat in view, or a recording in progress.
     pub active: bool,
 }
 
 pub struct Strip {
     counts: Vec<u32>,
     labels: Vec<String>,
+    spans: Vec<Span>,
+    recorded: Vec<bool>,
     /// The moment the table was last jumped to, marked on the strip while it is in view.
     pub marker: Option<i64>,
 }
@@ -32,6 +42,8 @@ impl Strip {
         Strip {
             counts: Vec::new(),
             labels: Vec::new(),
+            spans: Vec::new(),
+            recorded: Vec::with_capacity(BUCKETS),
             marker: None,
         }
     }
@@ -50,10 +62,19 @@ impl Strip {
             + 2.0 * f32::from(theme::BAR_PAD_Y)
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, view: &Shared, now_filetime: i64) -> StripOut {
+    /// `pending_secs`: how much of the newest strip ETW may not have delivered yet (0 for feeds
+    /// that stamp events with the time they are made).
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &Shared,
+        now_filetime: i64,
+        pending_secs: f32,
+    ) -> StripOut {
         let lanes = {
             let g = lock(view);
             let n = g.heat_fill(now_filetime, &mut self.counts);
+            g.heat_spans(&mut self.spans);
             if self.labels.len() != n
                 || g.lanes()
                     .iter()
@@ -64,6 +85,14 @@ impl Strip {
             }
             n
         };
+        self.recorded.clear();
+        self.recorded
+            .extend((0..BUCKETS).map(|k| recorded(&self.spans, bucket_start(now_filetime, k))));
+        let pending_cells =
+            ((pending_secs * 1000.0 / BUCKET_MS as f32).ceil() as usize).min(BUCKETS);
+        // The current cell is always incomplete, whatever the source.
+        let first_pending = BUCKETS - pending_cells.max(1);
+
         let width = ui.available_width();
         let (rect, resp) = ui.allocate_exact_size(vec2(width, Self::height(lanes)), Sense::click());
         let painter = ui.painter_at(rect);
@@ -76,29 +105,33 @@ impl Strip {
         let top = rect.top() + pad_y;
         let lane_y = |i: usize| top + i as f32 * (theme::LANE_HEIGHT + theme::LANE_GAP);
         let mono = theme::mono_font();
-        let mut active = false;
+        let mut active = self.spans.last().is_some_and(|s| s.1 == i64::MAX);
 
         for i in 0..lanes {
             let y = lane_y(i);
-            let track =
-                Rect::from_min_size(pos2(x0, y), vec2(cw * BUCKETS as f32, theme::LANE_HEIGHT));
-            painter.rect_filled(track, 0.0, P.base);
             let lane = &self.counts[i * BUCKETS..(i + 1) * BUCKETS];
-            for (k, &c) in lane.iter().enumerate() {
-                if let Some(color) = theme::heat_color(rate(c)) {
-                    active = true;
-                    painter.rect_filled(
-                        Rect::from_min_size(
-                            pos2(x0 + k as f32 * cw, y),
-                            vec2(cw + 0.6, theme::LANE_HEIGHT),
-                        ),
-                        0.0,
-                        color,
-                    );
+            for k in 0..BUCKETS {
+                let Some(r) = window_rate(lane, &self.recorded, k) else {
+                    continue; // not recording: no track, only the surface
+                };
+                let cell = Rect::from_min_max(
+                    pos2(cell_edge(x0, cw, k), y),
+                    pos2(cell_edge(x0, cw, k + 1), y + theme::LANE_HEIGHT),
+                );
+                painter.rect_filled(cell, 0.0, P.base);
+                let heat = theme::heat_color(r);
+                active |= heat.is_some();
+                let pending = k >= first_pending;
+                if let Some(c) = heat {
+                    let color = if pending { theme::pending(c) } else { c };
+                    painter.rect_filled(cell, 0.0, color);
+                }
+                if pending {
+                    hatch(&painter, cell);
                 }
             }
-            // Label on the left, the last two seconds' rate beside it.
-            let recent: u32 = lane[BUCKETS - 8..].iter().sum();
+            // Label on the left, the latest COMPLETE second's rate beside it (not the pending cells).
+            let recent = window_rate(lane, &self.recorded, first_pending.saturating_sub(1));
             painter.text(
                 pos2(rect.left() + theme::CELL_PAD, y + theme::LANE_HEIGHT / 2.0),
                 Align2::LEFT_CENTER,
@@ -106,13 +139,15 @@ impl Strip {
                 theme::bold_font(13.0),
                 P.text,
             );
-            painter.text(
-                pos2(x0 - 10.0, y + theme::LANE_HEIGHT / 2.0),
-                Align2::RIGHT_CENTER,
-                format_rate(recent as f32 / 2.0),
-                mono.clone(),
-                P.secondary,
-            );
+            if let Some(r) = recent {
+                painter.text(
+                    pos2(x0 - 10.0, y + theme::LANE_HEIGHT / 2.0),
+                    Align2::RIGHT_CENTER,
+                    format_rate(r),
+                    mono.clone(),
+                    P.secondary,
+                );
+            }
         }
 
         // Time axis.
@@ -170,21 +205,51 @@ impl Strip {
                     ],
                     Stroke::new(1.0, P.text),
                 );
-                let count = self.counts[lane * BUCKETS + k];
+                let cells = &self.counts[lane * BUCKETS..(lane + 1) * BUCKETS];
                 let ts = bucket_start(now_filetime, k) + TICKS_PER_BUCKET / 2;
-                resp.clone().on_hover_text(format!(
-                    "{}: {} at {}",
-                    self.labels[lane],
-                    format_rate(rate(count)),
-                    tracer_view::style::time_of_day(ts)
-                ));
-                if resp.clicked() {
+                let tip = match window_rate(cells, &self.recorded, k) {
+                    None => "Not recording".to_owned(),
+                    Some(r) if k >= first_pending => format!(
+                        "{}: {} so far at {} (the newest events are still arriving)",
+                        self.labels[lane],
+                        format_rate(r),
+                        tracer_view::style::time_of_day(ts)
+                    ),
+                    Some(r) => format!(
+                        "{}: {} at {} (average over one second; this cell alone holds {})",
+                        self.labels[lane],
+                        format_rate(r),
+                        tracer_view::style::time_of_day(ts),
+                        format_rate(rate(cells[k])),
+                    ),
+                };
+                resp.clone().on_hover_text(tip);
+                if resp.clicked() && self.recorded[k] {
                     out.clicked = Some(ts);
                     self.marker = Some(ts);
                 }
             }
         }
         out
+    }
+}
+
+/// The pixel edge between cell `k - 1` and cell `k`: rounded to a whole pixel and shared by both
+/// neighbours, so adjacent cells meet exactly (no seams, no overlap).
+fn cell_edge(x0: f32, cw: f32, k: usize) -> f32 {
+    (x0 + k as f32 * cw).round()
+}
+
+/// Fine vertical lines over a pending cell: "this is still being filled in".
+fn hatch(painter: &egui::Painter, cell: Rect) {
+    let hatch: Color32 = theme::PENDING_HATCH;
+    let mut x = cell.left() + 1.0;
+    while x < cell.right() {
+        painter.line_segment(
+            [pos2(x, cell.top()), pos2(x, cell.bottom())],
+            Stroke::new(1.0, hatch),
+        );
+        x += 3.0;
     }
 }
 
@@ -238,5 +303,16 @@ mod tests {
             Strip::next_step(now - now.rem_euclid(TICKS_PER_BUCKET)),
             Duration::from_millis(250)
         );
+    }
+
+    #[test]
+    fn adjacent_cells_meet_on_whole_pixels_and_never_overlap() {
+        for cw in [0.9f32, 3.7, 4.53, 4.55, 6.0] {
+            for k in 0..BUCKETS {
+                let (a, b) = (cell_edge(100.3, cw, k), cell_edge(100.3, cw, k + 1));
+                assert!(b >= a, "cell {k} at width {cw} overlaps its neighbour");
+                assert_eq!(a, a.round(), "edges are whole pixels");
+            }
+        }
     }
 }

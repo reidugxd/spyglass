@@ -583,3 +583,17 @@ The abstract kind glyphs were replaced by one icon per event chosen by (kind, op
 | `spyglass-gui.exe` | 7,803,904 bytes | 7,831,040 bytes | **+27,136 bytes** (the font subset is 4,784 of it; the rest is the legend window and the icon table) |
 
 Colour contrast: a test checks every event icon colour (the kind hue, and the muted twin used for Unload, which is the hue mixed 55 % toward the secondary text colour) against base, raised and selected: all at least 4.5:1. The mapping is data in `theme.rs` (`EVENTS`), with tests that every event the normalizers emit has its own, non-dot icon, that icons within a kind differ, that every other (kind, op) pair gets the neutral dot, and that the embedded font really contains each icon (glyph lookup in a headless egui context).
+
+## 21. M7 S5: the thermal strip shows true rates; paging I/O (2026-12-14)
+
+**Why real captures looked striped.** A 25 s real capture of all processes (91,245 events, JSONL from the CLI) binned by each event's own ETW timestamp in 250 ms cells showed the cause is the activity, not delivery: `svchost.exe` emits about 1,367 events inside ONE 250 ms cell exactly once per second and almost nothing in the other three (per-cell rate 5,468/s then about 0), while the all-process total is never empty (0 of 100 cells empty; svchost alone: 49 of 100 empty). The window already binned by event time, so ETW's one-second delivery batches were not the cause; the per-cell rate of a once-a-second burst is. What changed in the strip:
+
+- Colour is the true event rate over the **second ending at each cell** (4 cells), sampled every cell; for that svchost pattern every cell reads 1,367/s (test: `a_rate_is_the_true_average_over_the_last_second`). This hides the fact that the events come in one burst per second; hovering a cell shows both the 1 s rate and what that single cell holds.
+- Cells are drawn on whole-pixel edges shared by neighbours (test), so there are no seams.
+- The newest 1.5 s of a real capture (ETW delivers in batches about a second apart) is "pending": faded and hatched, not cold. Synthetic feeds stamp events when they are made, so only the current, always-incomplete cell is pending there.
+- Time before a capture started, or while it is stopped (including the gap when targets change and the capture restarts), has no track at all: "not recording", never a zero. Recording spans are tracked per capture/feed; only recorded cells count in a rate, so a recording's start is not diluted.
+- The lane readout is the last COMPLETE second (it showed 0/s while it averaged the pending cells; fixed).
+
+Verified with screenshots of the real window: all processes (about 6.6k events/s: a continuous hot band from the capture start at 28 s, blank before it, hatched pending edge), one target (`svchost.exe`: a continuous band at about 1.4k events/s), `System` (sparse, true low rates), and `--demo` for comparison. The demo's gradient is smoother because its synthetic rates vary smoothly; real activity is as smooth as the machine's is.
+
+**Paging I/O.** `detail.paging = true` rows are hidden in the window by default (the terminal view is unchanged) and the filter row has a "Show paging I/O" toggle. In the 25 s capture 374 of 20,971 file events were paging; for `System`, 295 of its 343 file writes. The 48 `System` writes that remain are not paging by ETW's flag (`no_cache: true`, uncached writes by the file system / lazy writer, flags 0x60a01) and are unresolved because their file was opened before the trace: they are kept.

@@ -37,6 +37,8 @@ pub trait EventView {
     fn status(&self) -> StatusVal<'_>;
     fn status_name(&self) -> Option<&str>;
     fn old_path(&self) -> Option<&str>;
+    /// A paging I/O operation (`detail.paging`): the memory manager moving pages, not the program.
+    fn paging(&self) -> bool;
     /// Identity of the (interned) process name, for memoizing string matches; `None` when the
     /// string is not interned.
     fn process_key(&self) -> Option<usize> {
@@ -85,6 +87,9 @@ impl EventView for Event {
     }
     fn old_path(&self) -> Option<&str> {
         self.detail.get("old_path").and_then(Value::as_str)
+    }
+    fn paging(&self) -> bool {
+        self.detail.get("paging") == Some(&Value::Bool(true))
     }
 }
 
@@ -348,6 +353,7 @@ impl<'a> Iterator for DetailIter<'a> {
 
 const F_UNRESOLVED: u8 = 1;
 const F_OLD_PATH: u8 = 2;
+const F_PAGING: u8 = 4;
 
 /// One stored event: 64 bytes.
 pub struct Packed {
@@ -429,6 +435,9 @@ impl Chunk {
         }
         if ev.old_path().is_some() {
             flags |= F_OLD_PATH;
+        }
+        if ev.paging() {
+            flags |= F_PAGING;
         }
         self.events.push(Packed {
             ts: ev.ts,
@@ -560,6 +569,9 @@ impl EventView for PackedRef<'_> {
             return None;
         }
         self.detail_str("old_path")
+    }
+    fn paging(&self) -> bool {
+        self.p().flags & F_PAGING != 0
     }
     fn process_key(&self) -> Option<usize> {
         self.p().process.as_ref().map(arc_key)

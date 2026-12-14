@@ -243,6 +243,8 @@ impl Engine {
             stop_feed: Arc::new(AtomicBool::new(false)),
         });
         engine.apply_targets(&settings.targets);
+        // Paging I/O (the memory manager moving pages) is noise by default; the filter row can show it.
+        lock(&engine.shared).edit_filter(|f| f.show_paging = false);
         engine
     }
 
@@ -354,6 +356,26 @@ impl Engine {
         );
     }
 
+    pub fn set_show_paging(&self, on: bool) {
+        let repaint = Arc::clone(&self.repaint);
+        edit_filter_async(
+            &self.shared,
+            |f| f.show_paging = on,
+            move || repaint.request(),
+        );
+    }
+
+    /// How much of the newest strip may still be incomplete: ETW delivers in batches about a second
+    /// apart, so with a real capture running the last second and a half is drawn as "pending".
+    /// Synthetic feeds stamp events with the moment they are made and have no such delay.
+    pub fn strip_pending_secs(&self) -> f32 {
+        if self.phase() == Phase::Running {
+            1.5
+        } else {
+            0.0
+        }
+    }
+
     pub fn set_show_ok_open_key(&self, on: bool) {
         let repaint = Arc::clone(&self.repaint);
         edit_filter_async(
@@ -401,6 +423,10 @@ impl Engine {
                                 ),
                             );
                         }
+                        // Events can carry a time a little before this moment: count from the call.
+                        let began =
+                            now_filetime() - (c.timings.started.elapsed().as_nanos() / 100) as i64;
+                        lock(&me.shared).mark_recording(began);
                         if let Ok(mut g) = me.capture.lock() {
                             *g = Some(c);
                         }
@@ -424,6 +450,7 @@ impl Engine {
         let me = Arc::clone(self);
         let mut job = move || {
             let _ = c.stop();
+            lock(&me.shared).mark_stopped(now_filetime());
             me.set_recording(false);
             if me.phase() == Phase::Running {
                 me.set_phase(Phase::Stopped);
@@ -529,6 +556,7 @@ impl Engine {
                 let mut last_note = Instant::now();
                 let t_end = now_filetime();
                 let span = 60 * TICKS_PER_SEC;
+                lock(&me.shared).mark_recording(if preload > 0 { t_end - span } else { t_end });
                 while done < preload && !me.stop_feed.load(Relaxed) {
                     let n = (preload - done).min(4096);
                     let batch: Vec<_> = (0..n)
@@ -595,6 +623,7 @@ impl Engine {
                 let mut g = Gen::new(0xDE30);
                 // History: 240 cells of 250 ms ending now.
                 let t_end = now_filetime();
+                lock(&me.shared).mark_recording(t_end - 60 * TICKS_PER_SEC);
                 let cell = 2_500_000i64;
                 let mut batch = Vec::new();
                 for b in 0..240i64 {

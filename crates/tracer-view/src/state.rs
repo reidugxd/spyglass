@@ -694,6 +694,7 @@ impl ViewState {
         // Bound the work done under the lock: at most this many of the newest chunks.
         const MAX_SCAN_CHUNKS: usize = 600;
         let mut heat = Heat::new(lanes);
+        heat.set_spans(self.heat.spans().to_vec());
         let horizon = now_filetime - BUCKETS as i64 * 2_500_000;
         for r in self.store.tail().iter() {
             if r.ts() >= horizon {
@@ -714,6 +715,25 @@ impl ViewState {
 
     pub fn lanes(&self) -> &[LaneSpec] {
         self.heat.lanes()
+    }
+
+    /// Recording began at `filetime` (a capture started, a feed began): the thermal strip shows
+    /// "recording" from then on and "not recording" before.
+    pub fn mark_recording(&mut self, filetime: i64) {
+        self.heat.start_recording(filetime);
+        self.bump();
+    }
+
+    /// Recording ended at `filetime`.
+    pub fn mark_stopped(&mut self, filetime: i64) {
+        self.heat.stop_recording(filetime);
+        self.bump();
+    }
+
+    /// The recording spans, for drawing (cleared and refilled: no allocation once warm).
+    pub fn heat_spans(&self, out: &mut Vec<crate::heat::Span>) {
+        out.clear();
+        out.extend_from_slice(self.heat.spans());
     }
 
     /// The last minute of every lane (see [`Heat::fill`]); returns the lane count.

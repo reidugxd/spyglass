@@ -52,8 +52,16 @@ impl LaneSpec {
     }
 }
 
+/// Cells in the sliding window a rate is measured over: 4 x 250 ms = one second.
+pub const WINDOW_CELLS: usize = 4;
+
+/// A stretch of time during which events were being recorded (FILETIME ticks; `end` is `i64::MAX`
+/// while the recording goes on). Outside every span the strip shows "not recording", never zero.
+pub type Span = (i64, i64);
+
 pub struct Heat {
     lanes: Vec<LaneSpec>,
+    spans: Vec<Span>,
     /// Per lane: the bucket id each ring slot currently holds, and its count.
     stamp: Vec<[i64; RING]>,
     count: Vec<[u32; RING]>,
@@ -68,6 +76,7 @@ impl Heat {
         let n = lanes.len();
         Heat {
             lanes,
+            spans: Vec::new(),
             stamp: vec![[i64::MIN; RING]; n],
             count: vec![[0; RING]; n],
         }
@@ -75,6 +84,32 @@ impl Heat {
 
     pub fn lanes(&self) -> &[LaneSpec] {
         &self.lanes
+    }
+
+    /// A recording starts at `filetime` (ignored if one is already open).
+    pub fn start_recording(&mut self, filetime: i64) {
+        if self.spans.last().is_some_and(|s| s.1 == i64::MAX) {
+            return;
+        }
+        if self.spans.len() >= 16 {
+            self.spans.remove(0);
+        }
+        self.spans.push((filetime, i64::MAX));
+    }
+
+    /// The open recording ends at `filetime`.
+    pub fn stop_recording(&mut self, filetime: i64) {
+        if let Some(s) = self.spans.last_mut().filter(|s| s.1 == i64::MAX) {
+            s.1 = filetime.max(s.0);
+        }
+    }
+
+    pub fn spans(&self) -> &[Span] {
+        &self.spans
+    }
+
+    pub fn set_spans(&mut self, spans: Vec<Span>) {
+        self.spans = spans;
     }
 
     /// Counts one event in every lane that matches it.
@@ -115,6 +150,31 @@ impl Heat {
         }
         self.lanes.len()
     }
+}
+
+/// Was anything being recorded during the cell that starts at `cell_start`? (Partly counts.)
+pub fn recorded(spans: &[Span], cell_start: i64) -> bool {
+    spans
+        .iter()
+        .any(|s| s.0 < cell_start + BUCKET_TICKS && s.1 > cell_start)
+}
+
+/// The true rate, in events per second, of cell `k` over the sliding window of [`WINDOW_CELLS`] cells
+/// ending with it. Only recorded cells count, in both the events and the time, so the start of a
+/// recording is not diluted by time nobody was listening. `None` when cell `k` was not recorded.
+pub fn window_rate(counts: &[u32], recorded: &[bool], k: usize) -> Option<f32> {
+    if !recorded[k] {
+        return None;
+    }
+    let lo = k.saturating_sub(WINDOW_CELLS - 1);
+    let (mut sum, mut cells) = (0u64, 0u32);
+    for i in lo..=k {
+        if recorded[i] {
+            sum += u64::from(counts[i]);
+            cells += 1;
+        }
+    }
+    Some(sum as f32 / (cells as f32 * BUCKET_MS as f32 / 1000.0))
 }
 
 /// Events per second of a bucket holding `count` events.
@@ -184,6 +244,64 @@ mod tests {
             bucket_start(now, BUCKETS - 2) + BUCKET_TICKS,
             bucket_start(now, BUCKETS - 1)
         );
+    }
+
+    #[test]
+    fn a_rate_is_the_true_average_over_the_last_second() {
+        // One 250 ms cell of 1,367 events every second (a service that polls once a second):
+        // the 1 s rate is flat at 1,367/s wherever you look, the per-cell rate would flicker.
+        let mut counts = vec![0u32; 40];
+        for i in (0..40).step_by(4) {
+            counts[i] = 1_367;
+        }
+        let rec = vec![true; 40];
+        for k in 8..40 {
+            assert_eq!(window_rate(&counts, &rec, k), Some(1_367.0), "cell {k}");
+        }
+        assert_eq!(
+            rate(counts[8]),
+            5_468.0,
+            "the unsmoothed cell rate swings between 5468 and 0"
+        );
+    }
+
+    #[test]
+    fn unrecorded_time_is_none_and_never_dilutes_the_rate() {
+        let counts = [0, 0, 100, 100, 100, 100];
+        let rec = [false, false, true, true, true, true];
+        assert_eq!(window_rate(&counts, &rec, 1), None);
+        // Cell 2 has only itself in its window: 100 events in 250 ms = 400/s, not 100 in a second.
+        assert_eq!(window_rate(&counts, &rec, 2), Some(400.0));
+        assert_eq!(window_rate(&counts, &rec, 5), Some(400.0));
+    }
+
+    #[test]
+    fn recording_spans_open_close_and_mark_cells() {
+        let mut h = Heat::new(vec![LaneSpec::all("all")]);
+        h.start_recording(T0);
+        h.start_recording(T0 + 5); // already open: ignored
+        assert_eq!(h.spans(), &[(T0, i64::MAX)]);
+        let cell = |k: i64| T0 + k * BUCKET_TICKS;
+        assert!(!recorded(h.spans(), cell(-2)), "before the start");
+        assert!(
+            !recorded(h.spans(), cell(-1)),
+            "the cell just before the start"
+        );
+        assert!(
+            recorded(h.spans(), cell(0)),
+            "the cell the recording starts in counts"
+        );
+        assert!(recorded(h.spans(), cell(10)));
+        h.stop_recording(T0 + 3 * BUCKET_TICKS);
+        assert!(recorded(h.spans(), cell(2)));
+        assert!(!recorded(h.spans(), cell(4)), "after the stop");
+        h.start_recording(cell(8));
+        assert_eq!(h.spans().len(), 2);
+        for _ in 0..40 {
+            h.stop_recording(cell(9));
+            h.start_recording(cell(10));
+        }
+        assert!(h.spans().len() <= 16);
     }
 
     #[test]

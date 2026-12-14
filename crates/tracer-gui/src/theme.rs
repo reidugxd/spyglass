@@ -384,6 +384,17 @@ pub fn heat_color(rate: f32) -> Option<Color32> {
     Some(lerp(P.ramp[i], P.ramp[i + 1], x - i as f32))
 }
 
+/// How much of its colour the strip's newest cells keep while ETW has not delivered them yet.
+pub const PENDING_KEEP: f32 = 0.45;
+
+/// A thermal colour drawn as "pending": faded toward the empty track.
+pub fn pending(c: Color32) -> Color32 {
+    lerp(P.base, c, PENDING_KEEP)
+}
+
+/// The fine vertical hatching laid over pending cells (secondary text, mostly transparent).
+pub const PENDING_HATCH: Color32 = Color32::from_rgba_premultiplied(26, 29, 33, 40);
+
 pub fn ui_font(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
 }

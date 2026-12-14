@@ -231,10 +231,10 @@ impl App {
     // ---- filter row ------------------------------------------------------------------------
 
     fn filter_row(&mut self, ui: &mut egui::Ui) {
-        let (kinds, failures_only, show_ok) = {
+        let (kinds, failures_only, show_ok, show_paging) = {
             let g = lock(&self.engine.shared);
             let f = g.filter();
-            (f.kinds, f.failures_only, f.show_ok_open_key)
+            (f.kinds, f.failures_only, f.show_ok_open_key, f.show_paging)
         };
         ui.horizontal(|ui| {
             for (kind, name) in KINDS {
@@ -298,6 +298,9 @@ impl App {
             }
             if toggle(ui, show_ok, "Successful key opens") {
                 self.engine.set_show_ok_open_key(!show_ok);
+            }
+            if toggle(ui, show_paging, "Show paging I/O") {
+                self.engine.set_show_paging(!show_paging);
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -669,7 +672,11 @@ impl eframe::App for App {
         egui::Panel::top("strip")
             .frame(egui::Frame::new().fill(P.raised))
             .show_separator_line(false)
-            .show(ui, |ui| strip_out = self.strip.show(ui, &shared, now));
+            .show(ui, |ui| {
+                strip_out = self
+                    .strip
+                    .show(ui, &shared, now, self.engine.strip_pending_secs())
+            });
         egui::Panel::top("filters")
             .frame(bar(P.base, theme::BAR_PAD_X, theme::BAR_PAD_Y))
             .show_separator_line(false)

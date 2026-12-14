@@ -90,6 +90,9 @@ pub struct ViewFilter {
     pub failures_only: bool,
     /// Successful registry `OpenKey` is hidden by default (as in pretty mode).
     pub show_ok_open_key: bool,
+    /// Paging I/O (the memory manager's reads and writes of pages) is shown. On by default so the
+    /// terminal view is unchanged; the window turns it off.
+    pub show_paging: bool,
 }
 
 impl Default for ViewFilter {
@@ -105,6 +108,7 @@ impl Default for ViewFilter {
             kinds: KindSet::ALL,
             failures_only: false,
             show_ok_open_key: false,
+            show_paging: true,
         }
     }
 }
@@ -206,6 +210,9 @@ impl ViewFilter {
             return false;
         }
         if !self.show_ok_open_key && is_ok_open_key(e) {
+            return false;
+        }
+        if !self.show_paging && e.paging() {
             return false;
         }
         if !self.procs.is_empty() {
@@ -333,6 +340,19 @@ mod tests {
         assert!(!f.matches(&k));
         f.show_ok_open_key = true;
         assert!(f.matches(&k));
+    }
+
+    #[test]
+    fn paging_io_is_hidden_when_asked() {
+        let mut paging = ev(Kind::File, Op::Write, "C:\\a", None);
+        paging
+            .detail
+            .insert("paging".into(), serde_json::json!(true));
+        let plain = ev(Kind::File, Op::Write, "C:\\a", None);
+        let mut f = ViewFilter::default();
+        assert!(f.matches(&paging), "shown by default");
+        f.show_paging = false;
+        assert!(!f.matches(&paging) && f.matches(&plain));
     }
 
     #[test]
