@@ -68,9 +68,8 @@ Reality that differs from, or adds to, the original plan:
   tombstone/pending queues bounded by live entries; sparse containers shrink once a second; `HeapCompact` once a second (`--no-heap-compact` to turn off).
   *Findings:* the soak-1 burst (327 MB) was NOT reproduced (burstgen: 23-31k file events/s, working set 24-28 MB) and cannot be attributed (its stats were overwritten);
   the M4 -> M5 idle jump (12.6-14.1 -> 18.0 MB) is methodology (ambient load and a helper process), the two binaries are equal; `-d 0` already peaks at 10.1 MB;
-  the process heap holds 8-11 MB committed for 0.2-1.5 MB allocated. *Gate:* flat soak NOT met (+0.25 to +0.34 MB/min against +-0.2; heap commit plateaus but private
-  bytes keep growing +0.16 MB/min from a source not yet identified, ETW buffers untested); burst within budget + overhead met at 8 MB (F = 8.4 MB), not testable at 64 MB.
-  Heap compaction is unproven (idle hint only). *Next if resumed:* record the ETW session's `NumberOfBuffers`, run an interleaved compaction ON/OFF A/B, then commit.
+  the process heap holds 8-11 MB committed for 0.2-1.5 MB allocated. *Gate (as of the first commit; SUPERSEDED by the overnight run, BENCHMARKS section 11):* the +0.25..+0.34 MB/min of 10-minute soaks was warm-up: a 60-min soak is flat (0.00 MB/min, minutes 5-60),
+  ETW buffers are constant (3.4 MB); the 64 MB burst gate was then run for real and is NOT met (peak 88-96 MB, overhead 14-22 MB vs the 8.4 MB assumed). Heap compaction stays unproven but harmless.
   RAM at rest after the fixes: idle 13.0 MB at ~8.5k events/s ambient, 15.1 at 11.6k, 24 at 40k+; typical median 16.5 MB; the 15 MB target is unchanged.
 - **M6 (TUI):** `tracer-view` (no drawing; shared with M7): byte-budgeted `EventStore`, `ViewFilter` (query terms `p:` `path:` `k:` `op:` `!fail`), `Aggregates`, pause/scroll in `ViewState`, `Snapshot`, `ViewSink` (batches
   decode-thread events into a `Mutex<ViewState>`), styling as data. `tracer-tui`: ratatui 0.30 renderer, `theme.rs` holds every visual constant, `input.rs` key handling (tested), `ui.rs` drawing (tested on a `TestBackend`).
@@ -455,8 +454,8 @@ logs, what was not measured), README with the Procmon comparison (qualitative: P
 demo-GIF placeholder (OBS or ScreenToGif), `--stats` startup stages, synthetic decode ceiling (442k/390k events/s release), CI release
 build step. Findings and open items: section 0. RAM is reported as two numbers and the 15 MB target was NOT tuned to fit.
 
-**M5.1 - Memory bounds: PARTIAL (committed).** Investigate-first plan (instruments, then measurements, then fixes) done; see section 0 for what
-changed, what was found and what is still open. **Gate status: flat soak NOT met; 64 MB budget burst UNTESTED (never filled); burst within budget + overhead met at 8 MB only.**
+**M5.1 - Memory bounds: DONE with one open gate (see section 0 and BENCHMARKS section 11).** Investigate-first plan (instruments, then measurements, then fixes) done; see section 0 for what
+changed, what was found and what is still open. **Gate status: flat soak MET (60 min); 64 MB budget burst NOT met (88-96 MB against 82.5); ~100-150 MB of non-heap private memory during a 2M events/s external burst is unexplained.**
 `/code-review medium` was run and its six findings are fixed.
 
 **M6 - Live TUI ("the reel view"): DONE (owner review pending).** Two crates. Everything that is not drawing code goes into a new crate,
