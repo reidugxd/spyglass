@@ -18,7 +18,7 @@ use tracer_engine::filter::{PathFilter, ProcFilter};
 use tracer_engine::pipeline::{Sink, WorkerStats};
 use tracer_view::{Status, ViewConfig, ViewSink, ViewState, shared};
 
-use tracer_capture::{Capture, CaptureConfig, DEFAULT_QUEUE_MB, Hooks, SESSION_NAME};
+use tracer_capture::{Capture, CaptureConfig, DEFAULT_QUEUE_MB, Hooks};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum OpKind {
@@ -92,8 +92,9 @@ struct Cli {
     #[arg(long, conflicts_with_all = ["json", "raw", "output"])]
     tui: bool,
 
-    /// Stop a `Spyglass-Trace` session left behind by a killed process, report what was done and
-    /// exit (0 also when there was nothing to clean). Needs an elevated terminal.
+    /// Stop the `Spyglass-Trace-<pid>` sessions left behind by killed processes (sessions of
+    /// running ones are left alone), report what was done and exit (0 also when there was nothing
+    /// to clean). Needs an elevated terminal.
     #[arg(long, conflicts_with_all = ["tui", "json", "raw", "output", "debug_view_sink", "procs", "duration", "stats"])]
     cleanup: bool,
 
@@ -199,17 +200,20 @@ impl From<FileFilter> for tracer_capture::FileFilter {
 
 /// `spyglass --cleanup`.
 fn run_cleanup() -> Result<ExitCode> {
-    use tracer_capture::{Cleanup, cleanup_stale};
-    match cleanup_stale() {
-        Ok(Cleanup::NothingToClean) => {
-            eprintln!("spyglass: no session '{SESSION_NAME}' is running; nothing to clean");
-            Ok(ExitCode::SUCCESS)
-        }
-        Ok(Cleanup::Stopped { stats }) => {
-            eprintln!(
-                "spyglass: stopped the leftover session '{SESSION_NAME}' (it had lost {} events, {} real-time buffers)",
-                stats.events_lost, stats.realtime_buffers_lost
-            );
+    match tracer_capture::cleanup_stale() {
+        Ok(report) => {
+            if report.stopped.is_empty() {
+                eprintln!("spyglass: no leftover Spyglass session; nothing to clean");
+            }
+            for s in &report.stopped {
+                eprintln!(
+                    "spyglass: stopped the leftover session '{}' (it had lost {} events, {} real-time buffers)",
+                    s.name, s.stats.events_lost, s.stats.realtime_buffers_lost
+                );
+            }
+            for name in &report.left_running {
+                eprintln!("spyglass: left '{name}' alone (its process is still running)");
+            }
             Ok(ExitCode::SUCCESS)
         }
         Err(etw_core::Error::AccessDenied { .. }) => {
@@ -342,7 +346,8 @@ fn run_cli() -> Result<ExitCode> {
     let started = capture.timings.started;
     let session_ready = started.duration_since(t_main) + capture.timings.session_ready;
     let snapshot_done = started.duration_since(t_main) + capture.timings.snapshot_done;
-    eprintln!("spyglass: session '{SESSION_NAME}' running (Ctrl+C to stop)");
+    let session = capture.session_name().to_owned();
+    eprintln!("spyglass: session '{session}' running (Ctrl+C to stop)");
 
     if cli.debug_panic {
         panic!("--debug-panic: forced panic to verify session cleanup");
@@ -351,12 +356,13 @@ fn run_cli() -> Result<ExitCode> {
     let deadline = cli.duration.map(|s| started + Duration::from_secs(s));
     if let Some(shared_view) = view.as_ref().filter(|_| cli.tui) {
         let counters = capture.counters();
+        let status_session = session.clone();
         let gauge = Arc::clone(&queue_gauge);
         let budget = cli.channel_capacity.saturating_mul(1024 * 1024);
         let status = move || Status {
-            session: SESSION_NAME.to_owned(),
+            session: status_session.clone(),
             drops: counters.snapshot().channel_drops,
-            etw_lost: etw_core::session::query_session_by_name(SESSION_NAME)
+            etw_lost: etw_core::session::query_session_by_name(&status_session)
                 .ok()
                 .flatten()
                 .map_or(0, |e| u64::from(e.events_lost)),
@@ -379,7 +385,7 @@ fn run_cli() -> Result<ExitCode> {
         }
         if capture.session_ended() {
             anyhow::bail!(
-                "the ETW session '{SESSION_NAME}' was stopped by another process (a second spyglass or `logman stop`?)"
+                "the ETW session '{session}' was stopped by another process (a second spyglass or `logman stop`?)"
             );
         }
     } else {
@@ -404,7 +410,7 @@ fn run_cli() -> Result<ExitCode> {
             }
             if capture.session_ended() {
                 anyhow::bail!(
-                    "the ETW session '{SESSION_NAME}' was stopped by another process (a second spyglass or `logman stop`?)"
+                    "the ETW session '{session}' was stopped by another process (a second spyglass or `logman stop`?)"
                 );
             }
             std::thread::sleep(Duration::from_millis(if view.is_some() { 33 } else { 25 }));

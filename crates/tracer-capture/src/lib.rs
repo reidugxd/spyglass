@@ -5,16 +5,19 @@
 //! so anything that started in the gap is still in the queue and overrides the snapshot), then spawn
 //! the decode thread that feeds a [`Sink`]. [`Capture::stop`] (or dropping the value) stops the
 //! session first and then lets the decode thread drain what is already queued. The session is always
-//! stopped by name when a panic starts ([`install_panic_hook`]) and on [`cleanup_stale`].
+//! stopped by name when a panic starts ([`install_panic_hook`]); sessions left by killed processes are
+//! stopped (only those) at the next start and by [`cleanup_stale`].
 #![forbid(unsafe_code)]
 
 use etw_core::consumer::{Counters, EventStream};
 use etw_core::provider::{
     FILE_EVENT_IDS_NO_STATUS, KERNEL_FILE, KERNEL_PROCESS, KERNEL_REGISTRY, Provider, process_kw,
 };
-use etw_core::session::{EtwStats, SessionConfig, query_session_by_name, stop_session_by_name};
+use etw_core::session::{
+    EtwStats, SessionConfig, list_session_names, query_session_by_name, stop_session_by_name,
+};
 use etw_core::trace::{LiveTrace, ShutdownReport};
-use etw_core::winutil::{DosDevices, snapshot_processes};
+use etw_core::winutil::{DosDevices, process_alive, snapshot_processes};
 use etw_core::{GUID, elevation};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -24,8 +27,28 @@ use tracer_engine::model::Kind;
 use tracer_engine::pipeline::{Sink, Worker, WorkerConfig, WorkerStats, run};
 use tracer_engine::state::State;
 
-/// The name of the one real-time session (CLAUDE.md 5.1).
-pub const SESSION_NAME: &str = "Spyglass-Trace";
+/// Every Spyglass session is called `Spyglass-Trace-<pid>`: one session per process, so a second
+/// instance (the GUI next to the CLI, two CLIs) never mistakes a live session for a stale one. The
+/// bare `Spyglass-Trace` is the name older versions used for everything.
+pub const SESSION_PREFIX: &str = "Spyglass-Trace";
+
+/// The name of this process' session.
+pub fn session_name() -> String {
+    format!("{SESSION_PREFIX}-{}", std::process::id())
+}
+
+/// `true` if `name` is a Spyglass session whose owner is gone: the legacy fixed name, or
+/// `Spyglass-Trace-<pid>` for a PID that no longer exists. Our own session and sessions of live
+/// processes are never stale.
+pub fn is_stale(name: &str, own_pid: u32, alive: impl Fn(u32) -> bool) -> bool {
+    if name == SESSION_PREFIX {
+        return true;
+    }
+    name.strip_prefix(SESSION_PREFIX)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .and_then(|pid| pid.parse::<u32>().ok())
+        .is_some_and(|pid| pid != own_pid && !alive(pid))
+}
 /// Default queue budget in MB (see `etw_core::queue`).
 pub const DEFAULT_QUEUE_MB: usize = 32;
 
@@ -159,6 +182,7 @@ pub struct Capture<T: Send + 'static = ()> {
     trace: LiveTrace,
     decode: Option<JoinHandle<(WorkerStats, T)>>,
     counters: Arc<Counters>,
+    session: String,
     pub timings: StartTimings,
 }
 
@@ -183,8 +207,15 @@ impl<T: Send + 'static> Capture<T> {
             forward,
             exclude_pid: std::process::id(),
         };
+        // Sessions of killed processes would keep running forever: stop those (and only those).
+        if let Ok(stopped) = recover_stale()
+            && !stopped.is_empty()
+        {
+            tracing::warn!(sessions = ?stopped.iter().map(|s| &s.name).collect::<Vec<_>>(), "stopped leftover sessions of dead processes");
+        }
+        let name = session_name();
         let (trace, rx) =
-            LiveTrace::start_streaming(&SessionConfig::new(SESSION_NAME), &providers, &stream)?;
+            LiveTrace::start_streaming(&SessionConfig::new(name.clone()), &providers, &stream)?;
         let session_ready = started.elapsed();
         let counters = trace.counters();
 
@@ -241,12 +272,18 @@ impl<T: Send + 'static> Capture<T> {
             trace,
             decode: Some(decode),
             counters,
+            session: name,
             timings: StartTimings {
                 started,
                 session_ready,
                 snapshot_done,
             },
         })
+    }
+
+    /// The ETW session this capture runs (`Spyglass-Trace-<pid>`).
+    pub fn session_name(&self) -> &str {
+        &self.session
     }
 
     /// ETW-side and queue counters of the running session (cheap, lock-free).
@@ -295,32 +332,53 @@ pub fn install_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         if std::thread::current().name() != Some("etw-consumer") {
-            let _ = stop_session_by_name(SESSION_NAME);
+            let _ = stop_session_by_name(&session_name());
         }
         previous(info);
     }));
 }
 
-/// What [`cleanup_stale`] found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Cleanup {
-    /// No session with our name existed.
-    NothingToClean,
-    /// A session was running (left by a killed process) and has been stopped.
-    Stopped {
-        /// ETW counters at the moment it was stopped (the final stop call may not return them).
-        stats: EtwStats,
-    },
+/// A leftover session that was stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoppedSession {
+    pub name: String,
+    /// ETW counters at the moment it was stopped.
+    pub stats: EtwStats,
 }
 
-/// Stops a `Spyglass-Trace` session left behind by a process that was killed without cleaning up.
-/// Needs the same rights as starting a session; without them the error is `AccessDenied`.
-pub fn cleanup_stale() -> Result<Cleanup, etw_core::Error> {
-    let Some(stats) = query_session_by_name(SESSION_NAME)? else {
-        return Ok(Cleanup::NothingToClean);
-    };
-    stop_session_by_name(SESSION_NAME)?;
-    Ok(Cleanup::Stopped { stats })
+/// What [`cleanup_stale`] did.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CleanupReport {
+    pub stopped: Vec<StoppedSession>,
+    /// Spyglass sessions of processes that are still running: left alone.
+    pub left_running: Vec<String>,
+}
+
+/// Stops the sessions left behind by killed Spyglass processes (the legacy fixed name, or
+/// `Spyglass-Trace-<pid>` with a PID that no longer exists) and reports what it did. Sessions of
+/// live processes (another CLI, the GUI) are never touched. Needs the rights to control ETW
+/// sessions: without them the error is `AccessDenied`.
+pub fn cleanup_stale() -> Result<CleanupReport, etw_core::Error> {
+    let own = std::process::id();
+    let mut report = CleanupReport::default();
+    for name in list_session_names()? {
+        if !name.starts_with(SESSION_PREFIX) {
+            continue;
+        }
+        if is_stale(&name, own, process_alive) {
+            let stats = query_session_by_name(&name)?.unwrap_or_default();
+            stop_session_by_name(&name)?;
+            report.stopped.push(StoppedSession { name, stats });
+        } else if name != session_name() {
+            report.left_running.push(name);
+        }
+    }
+    Ok(report)
+}
+
+/// [`cleanup_stale`] for startup: a failure only means nothing was recovered.
+pub fn recover_stale() -> Result<Vec<StoppedSession>, etw_core::Error> {
+    cleanup_stale().map(|r| r.stopped)
 }
 
 #[cfg(test)]
@@ -390,22 +448,58 @@ mod tests {
         );
     }
 
+    #[test]
+    fn only_dead_spyglass_sessions_are_stale() {
+        let alive = |pid: u32| pid == 100;
+        assert!(
+            is_stale("Spyglass-Trace", 1, alive),
+            "the legacy fixed name"
+        );
+        assert!(is_stale("Spyglass-Trace-200", 1, alive), "dead pid");
+        assert!(!is_stale("Spyglass-Trace-100", 1, alive), "live pid");
+        assert!(
+            !is_stale("Spyglass-Trace-1", 1, |_| false),
+            "our own session"
+        );
+        assert!(!is_stale("Spyglass-Trace-abc", 1, alive), "not a pid");
+        assert!(!is_stale("Spyglass-TraceX-200", 1, alive));
+        assert!(
+            !is_stale("Spyglass-M3-raw-200", 1, alive),
+            "test sessions are not ours to stop"
+        );
+        assert!(!is_stale("NT Kernel Logger", 1, alive));
+        assert_eq!(
+            session_name(),
+            format!("Spyglass-Trace-{}", std::process::id())
+        );
+    }
+
+    fn null_sink() -> (Box<dyn Sink>, ()) {
+        struct Null;
+        impl Sink for Null {
+            fn emit(&mut self, _: tracer_engine::pipeline::Output) {}
+            fn idle(&mut self) {}
+        }
+        (Box::new(Null), ())
+    }
+
     /// Needs an elevated shell: `cargo test -p tracer-capture -- --ignored`.
     #[test]
     #[ignore]
-    fn cleanup_stops_a_leaked_session_and_reports_nothing_otherwise() {
-        assert_eq!(cleanup_stale().unwrap(), Cleanup::NothingToClean);
-        let mut cap: Capture = Capture::start(CaptureConfig::default(), Hooks::default(), || {
-            struct Null;
-            impl Sink for Null {
-                fn emit(&mut self, _: tracer_engine::pipeline::Output) {}
-                fn idle(&mut self) {}
-            }
-            (Box::new(Null), ())
-        })
-        .unwrap();
-        assert!(matches!(cleanup_stale().unwrap(), Cleanup::Stopped { .. }));
-        assert!(cap.session_ended() || cap.decode_ended() || cap.stop().is_ok());
-        assert_eq!(cleanup_stale().unwrap(), Cleanup::NothingToClean);
+    fn cleanup_leaves_live_sessions_alone_and_stops_dead_ones() {
+        // Our own live session is not touched by cleanup.
+        let mut cap: Capture =
+            Capture::start(CaptureConfig::default(), Hooks::default(), null_sink).unwrap();
+        let r = cleanup_stale().unwrap();
+        assert!(r.stopped.is_empty(), "{r:?}");
+        assert!(query_session_by_name(cap.session_name()).unwrap().is_some());
+        cap.stop().unwrap();
+        // A session named after a PID that does not exist is stale.
+        let dead = format!("{SESSION_PREFIX}-4294967290");
+        let _t = etw_core::trace::LiveTrace::start(&SessionConfig::new(dead.clone()), &[]).unwrap();
+        let r = cleanup_stale().unwrap();
+        assert_eq!(r.stopped.len(), 1);
+        assert_eq!(r.stopped[0].name, dead);
+        assert!(cleanup_stale().unwrap().stopped.is_empty());
     }
 }

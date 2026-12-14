@@ -343,12 +343,10 @@ impl Engine {
                     {
                         let new = LiveStats {
                             drops: c.counters().snapshot().channel_drops,
-                            etw_lost: etw_core::session::query_session_by_name(
-                                tracer_capture::SESSION_NAME,
-                            )
-                            .ok()
-                            .flatten()
-                            .map_or(0, |e| u64::from(e.events_lost)),
+                            etw_lost: etw_core::session::query_session_by_name(c.session_name())
+                                .ok()
+                                .flatten()
+                                .map_or(0, |e| u64::from(e.events_lost)),
                         };
                         if let Ok(mut s) = me.stats.lock() {
                             changed |= (s.drops, s.etw_lost) != (new.drops, new.etw_lost);

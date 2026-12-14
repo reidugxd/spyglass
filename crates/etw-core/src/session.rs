@@ -11,8 +11,8 @@ use windows::Win32::System::Diagnostics::Etw::{
     CONTROLTRACE_HANDLE, ControlTraceW, ENABLE_TRACE_PARAMETERS, ENABLE_TRACE_PARAMETERS_VERSION_2,
     EVENT_CONTROL_CODE_ENABLE_PROVIDER, EVENT_FILTER_DESCRIPTOR, EVENT_FILTER_EVENT_ID,
     EVENT_FILTER_TYPE_EVENT_ID, EVENT_TRACE_CONTROL_QUERY, EVENT_TRACE_CONTROL_STOP,
-    EVENT_TRACE_PROPERTIES, EVENT_TRACE_REAL_TIME_MODE, EnableTraceEx2, StartTraceW,
-    WNODE_FLAG_TRACED_GUID,
+    EVENT_TRACE_PROPERTIES, EVENT_TRACE_REAL_TIME_MODE, EnableTraceEx2, QueryAllTracesW,
+    StartTraceW, WNODE_FLAG_TRACED_GUID,
 };
 use windows::core::PCWSTR;
 
@@ -130,6 +130,22 @@ impl PropertiesBuffer {
         b
     }
 
+    /// The logger name ETW wrote into the buffer (after a query call).
+    fn logger_name(&mut self) -> String {
+        let off = self.props_mut().LoggerNameOffset as usize;
+        let bytes = self.bytes_mut();
+        let units: Vec<u16> = bytes
+            .get(off..)
+            .unwrap_or(&[])
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .take_while(|u| *u != 0)
+            .collect();
+        String::from_utf16_lossy(&units)
+    }
+
     fn bytes_mut(&mut self) -> &mut [u8] {
         let len = self.byte_len;
         // SAFETY: `buf` owns at least `byte_len` initialised bytes; u64 -> u8 has no
@@ -181,6 +197,27 @@ pub fn query_session_by_name(name: &str) -> Result<Option<EtwStats>> {
         Err(Error::NotFound) => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+/// The names of every ETW session running on the machine (not only ours).
+pub fn list_session_names() -> Result<Vec<String>> {
+    // Windows allows 64 loggers; leave room for any growth.
+    const MAX: usize = 128;
+    let mut bufs: Vec<PropertiesBuffer> =
+        (0..MAX).map(|_| PropertiesBuffer::new("", None)).collect();
+    let mut ptrs: Vec<*mut EVENT_TRACE_PROPERTIES> =
+        bufs.iter_mut().map(PropertiesBuffer::as_mut_ptr).collect();
+    let mut count = 0u32;
+    // SAFETY: `ptrs` holds MAX pointers to distinct, correctly sized and initialised
+    // EVENT_TRACE_PROPERTIES buffers (each with its logger-name offset set) that outlive the call;
+    // `count` is a valid out-pointer.
+    let rc = unsafe { QueryAllTracesW(&mut ptrs, &mut count) };
+    check("QueryAllTracesW", rc)?;
+    Ok(bufs
+        .iter_mut()
+        .take(count as usize)
+        .map(PropertiesBuffer::logger_name)
+        .collect())
 }
 
 /// Stops a session by name. `Ok(None)` if no such session exists.

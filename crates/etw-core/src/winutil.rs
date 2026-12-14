@@ -15,7 +15,7 @@ use windows::Win32::System::ProcessStatus::{
     GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32,
+    GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::core::{PCWSTR, PWSTR};
@@ -150,6 +150,26 @@ pub fn memory_info() -> Option<MemInfo> {
         peak_working_set: c.PeakWorkingSetSize as u64,
         private_bytes: c.PrivateUsage as u64,
     })
+}
+
+/// `true` if a process with this PID exists and has not exited. A process we may not open (access
+/// denied) counts as alive.
+pub fn process_alive(pid: u32) -> bool {
+    const STILL_ACTIVE: u32 = 259;
+    // SAFETY: plain query; a returned handle is owned by `OwnedHandle`, which closes it.
+    match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+        Ok(h) => {
+            let h = OwnedHandle(h);
+            let mut code = 0u32;
+            // SAFETY: `h.0` is a valid process handle with query rights; `code` is a valid out-pointer.
+            match unsafe { GetExitCodeProcess(h.0, &mut code) } {
+                Ok(()) => code == STILL_ACTIVE,
+                Err(_) => true,
+            }
+        }
+        // ERROR_ACCESS_DENIED (5): it exists, we may not look. Anything else (87 = no such pid): gone.
+        Err(e) => e.code().0 as u32 & 0xFFFF == 5,
+    }
 }
 
 /// When this process was created and how much CPU it has used.

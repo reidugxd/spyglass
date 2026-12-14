@@ -46,11 +46,13 @@ The window opens at once and without admin rights; capture starts in the backgro
 
 ## A killed spyglass leaves its session running
 
-A normal exit, Ctrl+C, closing the console and a panic all stop the ETW session `Spyglass-Trace`. A hard kill (Task Manager "End task", `taskkill /f`) skips every cleanup, so the session keeps running (and keeps costing a little CPU and memory) until the next start of spyglass, which recovers it automatically, or until you run:
+Every spyglass process owns one ETW session named `Spyglass-Trace-<pid>`, so the CLI and the GUI can capture at the same time. A normal exit, Ctrl+C, closing the console or the window and a panic all stop it. A hard kill (Task Manager "End task", `taskkill /f`) skips every cleanup, so the session keeps running (and keeps costing a little CPU and memory) until the next start of spyglass, which stops leftover sessions of processes that no longer exist, or until you run:
 
 ```
-spyglass --cleanup      # elevated; stops a leftover session, says what it did, exits 0 (also when there was nothing to clean)
+spyglass --cleanup      # elevated; stops leftover sessions of dead processes, says what it did, exits 0 (also when there was nothing to clean)
 ```
+
+Sessions of running spyglass processes are never touched. (Older versions used one fixed session name, `Spyglass-Trace`; it is treated as leftover.)
 
 ## Live terminal view (`--tui`)
 

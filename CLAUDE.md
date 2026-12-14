@@ -206,7 +206,7 @@ from `tracer-*`.
 
 ### 5.1 Sessions
 
-- **One real-time session for the MVP,** named `Spyglass-Trace`, carrying the
+- **One real-time session per process,** named `Spyglass-Trace-<pid>` (so a second instance never stops a live one; the bare `Spyglass-Trace` is the legacy name, always treated as leftover; stale recovery and `--cleanup` stop only legacy or dead-PID sessions, see `tracer-capture`), carrying the
   **manifest-based kernel providers** (5.2). These work in a normal private
   real-time session with admin rights, so we do **not** use the
   `NT Kernel Logger` singleton, which Procmon and other tools fight over.
@@ -233,7 +233,7 @@ from `tracer-*`.
   - Panic: keep `panic = "unwind"` (do **not** use `abort` in the release
     profile, because it skips `Drop`) and also install a panic hook that stops
     the session by name.
-  - Verify with `logman query -ets`: `Spyglass-Trace` must not be listed after
+  - Verify with `logman query -ets`: no `Spyglass-Trace*` session of this process must be listed after
     any kind of exit.
 - Windows has a limit of 64 concurrent sessions. Report `ERROR_NO_SYSTEM_RESOURCES`
   clearly.
@@ -384,7 +384,7 @@ spyglass [OPTIONS]
       --raw                  debug: dump every event with its decoded TDH properties
   -d, --duration <SECS>      stop automatically
       --stats                counters at exit: ETW lost, queue peak, decode us/event, tables, memory
-      --cleanup              stop a leftover Spyglass-Trace session (killed process), report, exit 0 (also when none)
+      --cleanup              stop leftover Spyglass-Trace-<pid> sessions of dead processes, report, exit 0 (also when none)
       --tui                  live terminal view (needs a TTY; conflicts with --json/--raw/--output), see README
   hidden: --tui-store <MB>, --debug-stall <SECS>, --debug-panic, --file-filter <full|no-status|none>, --channel-capacity <MB>, --stop-file <FILE>, --reg-data
 ```

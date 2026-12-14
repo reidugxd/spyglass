@@ -134,7 +134,7 @@ impl MemLog {
             .collect();
         // ETW's own buffer pool (the consumer-side copies live outside our heap): allocated buffers,
         // free ones and the size of one, from a by-name QUERY.
-        let etw = etw_core::session::query_session_by_name("Spyglass-Trace")
+        let etw = etw_core::session::query_session_by_name(&tracer_capture::session_name())
             .ok()
             .flatten()
             .map(|e| json!({"buffers": e.number_of_buffers, "free": e.free_buffers, "kb": e.buffer_size_kb}));

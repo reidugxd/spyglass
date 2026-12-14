@@ -10,7 +10,16 @@ use etw_core::provider::{KERNEL_PROCESS, KERNEL_REGISTRY, Provider, process_kw};
 use etw_core::session::{SessionConfig, stop_session_by_name};
 use etw_core::trace::LiveTrace;
 use etw_core::winutil::{DosDevices, snapshot_processes};
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
+
+/// The tests share one machine-wide registry key (`HKCU\Software\SpyglassTest`, which they create,
+/// assert on by path and delete), so they must not overlap.
+static SHARED_KEY: Mutex<()> = Mutex::new(());
+
+fn exclusive() -> MutexGuard<'static, ()> {
+    SHARED_KEY.lock().unwrap_or_else(|e| e.into_inner())
+}
 use tracer_engine::filter::ProcFilter;
 use tracer_engine::pipeline::{Output, RawRecord, Sink, Worker, WorkerConfig, run};
 use tracer_engine::state::State;
@@ -172,6 +181,7 @@ impl Sink for Raws {
 #[test]
 #[ignore = "diagnostic; needs an elevated terminal"]
 fn dump_raw_registry_sequence() {
+    let _exclusive = exclusive();
     assert!(is_elevated().unwrap());
     let leaf = format!("Run{}", std::process::id());
     let name = format!("Spyglass-M3-raw-{}", std::process::id());
@@ -330,6 +340,7 @@ fn find<'a>(events: &'a [Event], op: Op, path: &str) -> Vec<&'a Event> {
 #[test]
 #[ignore = "needs an elevated terminal"]
 fn create_set_delete_under_hkcu_has_hkcu_paths() {
+    let _exclusive = exclusive();
     let leaf = "Run1";
     let key = r"HKCU\Software\SpyglassTest\Run1";
     let run = trace_registry("hkcu", false, Vec::new, |_| {
@@ -473,6 +484,7 @@ fn create_set_delete_under_hkcu_has_hkcu_paths() {
 #[test]
 #[ignore = "needs an elevated terminal"]
 fn a_base_opened_before_the_trace_is_reported_unresolved_not_guessed() {
+    let _exclusive = exclusive();
     // Known limitation: the registry events never name a key that was opened before the trace.
     let leaf = "Run2";
     let run = trace_registry(
