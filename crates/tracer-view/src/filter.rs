@@ -149,10 +149,10 @@ fn terms(text: &str) -> Vec<String> {
                 any = true;
             }
             c if c.is_whitespace() && !quoted => {
-                if any {
+                if !cur.is_empty() {
                     out.push(std::mem::take(&mut cur));
-                    any = false;
                 }
+                any = false;
             }
             c => {
                 cur.push(c);
@@ -160,7 +160,7 @@ fn terms(text: &str) -> Vec<String> {
             }
         }
     }
-    if any {
+    if any && !cur.is_empty() {
         out.push(cur);
     }
     out

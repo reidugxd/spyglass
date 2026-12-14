@@ -318,14 +318,15 @@ impl Engine {
             }
             t.clone_from(&targets);
         }
-        if let Ok(mut c) = self.capture_cfg.lock() {
+        let children = self.capture_cfg.lock().is_ok_and(|mut c| {
             c.procs = ProcFilter::new(&targets);
-        }
+            c.children
+        });
         self.apply_targets(&targets);
         if let Ok(g) = self.capture.lock()
             && let Some(c) = g.as_ref()
         {
-            c.set_procs(ProcFilter::new(&targets), false);
+            c.set_procs(ProcFilter::new(&targets), children);
         }
     }
 
@@ -417,6 +418,7 @@ impl Engine {
             .spawn(move || {
                 let (shared, notifier) = (Arc::clone(&me.shared), Arc::clone(&me.notifier));
                 let cfg = me.capture_cfg.lock().map(|c| c.clone()).unwrap_or_default();
+                let cfg_children = cfg.children;
                 let result = Capture::start(cfg, Hooks::default(), move || {
                     let n = Arc::clone(&notifier);
                     let sink = ViewSink::with_notify(shared, Arc::new(move || n.call()));
@@ -438,10 +440,12 @@ impl Engine {
                         let began =
                             now_filetime() - (c.timings.started.elapsed().as_nanos() / 100) as i64;
                         lock(&me.shared).mark_recording(began);
-                        // The targets may have changed while the session was being set up.
-                        let current = me.targets.lock().map(|t| t.clone()).unwrap_or_default();
-                        c.set_procs(ProcFilter::new(&current), false);
+                        // The targets may have changed while the session was being set up. Publish the
+                        // capture first, under its lock, THEN read the targets: a `set_targets` either
+                        // ran before (we read its result) or sees the capture and forwards its change.
                         if let Ok(mut g) = me.capture.lock() {
+                            let current = me.targets.lock().map(|t| t.clone()).unwrap_or_default();
+                            c.set_procs(ProcFilter::new(&current), cfg_children);
                             *g = Some(c);
                         }
                         me.set_recording(true);

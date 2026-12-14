@@ -274,7 +274,11 @@ impl<T: Send + 'static> Capture<T> {
                 .spawn(move || {
                     while !stop.load(Ordering::Relaxed) {
                         std::thread::sleep(Duration::from_millis(ms));
-                        if !matches!(etw_core::session::flush_session_by_name(&session), Ok(true)) {
+                        // Only a vanished session ends the loop; a failed call is retried.
+                        if matches!(
+                            etw_core::session::flush_session_by_name(&session),
+                            Ok(false)
+                        ) {
                             break;
                         }
                     }
