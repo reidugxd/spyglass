@@ -733,6 +733,9 @@ impl Engine {
                             changed |= (s.drops, s.etw_lost) != (new.drops, new.etw_lost);
                             s.drops = new.drops;
                             s.etw_lost = new.etw_lost;
+                            if let Some(b) = &me.bench {
+                                b.set_losses(new.drops, new.etw_lost);
+                            }
                         }
                     }
                     if changed {

@@ -20,6 +20,9 @@ pub struct Bench {
     events_seen: AtomicU64,
     /// Bytes held by the event store, refreshed once a second by the engine (memory breakdown).
     store_bytes: AtomicU64,
+    /// Channel drops and ETW lost events, refreshed once a second by the engine.
+    drops: AtomicU64,
+    etw_lost: AtomicU64,
     /// Start times (ms since main) of the first 80 frames after second 8, to see the cadence.
     frame_times: Mutex<Vec<f64>>,
     /// Why frames were requested (egui's repaint causes), counted per second.
@@ -41,9 +44,16 @@ impl Bench {
             all_frame_cpu_ms: Mutex::new(Vec::with_capacity(1 << 20)),
             events_seen: AtomicU64::new(0),
             store_bytes: AtomicU64::new(0),
+            drops: AtomicU64::new(0),
+            etw_lost: AtomicU64::new(0),
             frame_times: Mutex::new(Vec::new()),
             causes: Mutex::new(std::collections::HashMap::new()),
         }))
+    }
+
+    pub fn set_losses(&self, drops: u64, etw_lost: u64) {
+        self.drops.store(drops, Relaxed);
+        self.etw_lost.store(etw_lost, Relaxed);
     }
 
     pub fn set_store_bytes(&self, n: usize) {
@@ -182,7 +192,9 @@ impl Bench {
                     let vm = etw_core::winutil::vm_summary().unwrap_or_default();
                     let mb = |b: u64| b as f64 / 1048576.0;
                     let mem = format!(
-                        "\"store_mb\":{:.1},\"private_mb\":{:.1},\"heaps_alloc_mb\":{:.1},\"heaps_commit_mb\":{:.1},\"mapped_mb\":{:.1},\"image_mb\":{:.1}",
+                        "\"drops\":{},\"etw_lost\":{},\"store_mb\":{:.1},\"private_mb\":{:.1},\"heaps_alloc_mb\":{:.1},\"heaps_commit_mb\":{:.1},\"mapped_mb\":{:.1},\"image_mb\":{:.1}",
+                        me.drops.load(Relaxed),
+                        me.etw_lost.load(Relaxed),
                         mb(me.store_bytes.load(Relaxed)),
                         mb(vm.private),
                         mb(vm.heaps_allocated),

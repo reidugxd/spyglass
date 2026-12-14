@@ -661,3 +661,27 @@ Command: `powershell -ExecutionPolicy Bypass -File bench\gui-bench.ps1 -Sections
 | RAM | idle 66-68 MB; 10k/s 106 MB; 50k/s 187 MB; 1M stored events 201 MB (section 23) | measured; target set as ~70 MB + ~130 MB per 1M events |
 
 CPU: 10k/s 10.89 % (feed thread alone 3.11 %), 50k/s 17.05 % (feed alone 9.30 %), demo 7.78 %, real capture at ambient load 6.22 % (13 frames/s).
+
+## 25. M7 S7: acceptance run (2026-12-14, release build of the S7 commit, no remote-desktop session at the start or the end of the soak)
+
+- **10-minute real capture in the GUI** (`--autostart`, all processes, 150 MB store, ambient desktop load, `--bench-log`; 595 one-second samples; remote session none -> none). Last sample of each minute:
+
+| min | working set | store | heaps allocated | drops | ETW lost |
+|---|---|---|---|---|---|
+| 1 | 166.7 MB | 62.0 | 78.7 | 0 | 0 |
+| 2 | 192.9 | 80.8 | 97.8 | 0 | 0 |
+| 3 | 213.1 | 98.4 | 115.6 | 0 | 0 |
+| 4 | 235.6 | 116.4 | 134.0 | 0 | 0 |
+| 5 | 256.8 | 134.2 | 152.0 | 0 | 0 |
+| 6 | 277.8 | 150.0 (budget full) | 168.4 | 0 | 0 |
+| 7 | 280.7 | 149.9 | 168.3 | 0 | 0 |
+| 8 | 283.0 | 149.9 | 168.2 | 0 | 0 |
+| 9 | 283.7 | 149.8 | 168.1 | 0 | 0 |
+| 10 | 285.0 | 149.8 | 168.4 | 0 | 0 |
+
+  Memory grows while the store fills (the store reached its 150 MB budget after 6 minutes) and then the **store and the heap are flat** (149.8-150.0 / 168.1-168.4 MB, evictions keep the store at its budget). The working set kept creeping by +7.2 MB over minutes 6-10 (277.8 -> 285.0, decelerating 2.9, 2.3, 0.7, 1.3 per minute) and is NOT proven flat: the creep is outside the Rust heap (private memory outside the heaps: GL driver and allocator fragmentation are the candidates, not separated). A longer run would tell; verdict **mostly flat / PARTIAL**. Process CPU median per minute 7.7-10.8 %. No session left running after the window closed (`logman query -ets` shows no Spyglass-Trace).
+- **Live GUI capture of a harmless target** (a renamed copy of `cmd.exe` started 4 s after `--autostart -p <name>`, writing/reading/deleting a temp file): the table shows its opens with correct drive-letter paths, the temp file `Open` and `Delete`, image `Load`/`Unload` and `Stop`, with the right icons; the thermal lane lights at those moments; 0 dropped, 0 ETW lost. (`notepad.exe` itself was not used: this Windows build's Notepad is a single-instance packaged app that hands a new file to the already-running window, so a launch does not start a traced process, and the owner's own Notepad was open.)
+- **Registry stress gate (M4, CLI, S7 build, 2 runs each):** `-o reg -p __none__` 56.6k / 68.8k events/s, 0.18 us/event, 0 drops, 0 ETW lost; `-o reg` printing everything 65.5k / 61.8k events/s, 2.1 us/event, 0 drops, 0 ETW lost (`bench/results/2026-12-14/summary-stress-190356.md`).
+- **Regression M0-M6:** `cargo test --workspace` 374 passed (3 runs of the suite over the S6/S7 steps, 0 failed); ignored admin tests passed: `live_admin` 4, `live_files` 3, `live_registry` 3, `tracer-capture` 2 (stale cleanup, live selection change); `spyglass --debug-panic` exits 101 and leaves no session.
+- **Export:** the GUI export writes the same serde `Event` as the CLI (`serde_json::to_writer` of `to_event()`, the packed form is lossless, tested) after a header line `{"schema_version":1,...}`; unit test `export_writes_the_header_and_the_view_or_everything`. The Save dialog itself needs a person (not clicked by the agent).
+- Not verified by the agent (needs a person): UAC relaunch click-through, Save dialog, hover tooltips, the narrow "More filters" layout, 50k events/s scrolling feel on a real real-time capture (the synthetic 50k feed measured p99 1.41 ms).

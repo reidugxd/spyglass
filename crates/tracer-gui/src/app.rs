@@ -437,7 +437,15 @@ impl App {
                 let mb = self.engine.store_mb.load(Relaxed);
                 let text = format!(
                     "store {} / {} MB",
-                    (stats.store_bytes as f64 / 1_048_576.0).round(),
+                    // One decimal below 10 MB, so a small store does not read as empty.
+                    {
+                        let m = stats.store_bytes as f64 / 1_048_576.0;
+                        if m < 10.0 {
+                            format!("{m:.1}")
+                        } else {
+                            format!("{}", m.round())
+                        }
+                    },
                     (stats.store_budget as f64 / 1_048_576.0).round()
                 );
                 ui.menu_button(num(text), |ui| {
