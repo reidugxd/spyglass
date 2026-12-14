@@ -12,7 +12,7 @@ use crate::synth::{DISCORD, Gen, STEAM};
 use etw_core::winutil::ProcessEntry;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tracer_capture::{Capture, CaptureConfig, Hooks};
 use tracer_engine::filter::ProcFilter;
@@ -35,12 +35,18 @@ pub fn now_filetime() -> i64 {
         + 116_444_736_000_000_000
 }
 
+/// Turns "new data is available" notifications from any thread into at most one frame request per
+/// 16.7 ms (60 fps). It only ever issues immediate `request_repaint()` calls, from one pacer thread
+/// that sleeps on a condition variable while nothing happens: mixing in delayed requests made egui
+/// draw some frames twice.
 pub struct Repainter {
     ctx: OnceLock<eframe::egui::Context>,
     base: Instant,
     /// Start of the latest frame, in microseconds since `base`.
     last_frame_us: AtomicU64,
     paused: AtomicBool,
+    dirty: Mutex<bool>,
+    wake: Condvar,
 }
 
 impl Repainter {
@@ -50,11 +56,54 @@ impl Repainter {
             base: Instant::now(),
             last_frame_us: AtomicU64::new(0),
             paused: AtomicBool::new(false),
+            dirty: Mutex::new(false),
+            wake: Condvar::new(),
         }
+    }
+
+    /// Starts the pacer thread.
+    fn spawn_pacer(self: &Arc<Self>) {
+        let me = Arc::clone(self);
+        let _ = std::thread::Builder::new()
+            .name("repaint-pacer".into())
+            .spawn(move || {
+                loop {
+                    {
+                        let mut d = me.dirty.lock().unwrap_or_else(|e| e.into_inner());
+                        while !*d {
+                            d = me.wake.wait(d).unwrap_or_else(|e| e.into_inner());
+                        }
+                    }
+                    let Some(ctx) = me.ctx.get() else {
+                        // The window is not there yet: stay dirty, ask again shortly.
+                        std::thread::sleep(Duration::from_millis(20));
+                        continue;
+                    };
+                    let gap = if me.paused.load(Relaxed) {
+                        PAUSED_GAP
+                    } else {
+                        FRAME_GAP
+                    };
+                    let since = Duration::from_micros(
+                        (me.base.elapsed().as_micros() as u64)
+                            .saturating_sub(me.last_frame_us.load(Relaxed)),
+                    );
+                    if since < gap {
+                        std::thread::sleep(gap - since);
+                    }
+                    // Cleared after the wait, so everything that arrived meanwhile is one frame.
+                    *me.dirty.lock().unwrap_or_else(|e| e.into_inner()) = false;
+                    // A short delay, not `request_repaint()`: eframe honours an immediate request
+                    // once for the request and once more for the frame it caused (two frames 0.7 ms
+                    // apart); a delayed one gives exactly one.
+                    ctx.request_repaint_after(Duration::from_millis(1));
+                }
+            });
     }
 
     pub fn set_ctx(&self, ctx: eframe::egui::Context) {
         let _ = self.ctx.set(ctx);
+        self.request();
     }
 
     pub fn ctx(&self) -> Option<&eframe::egui::Context> {
@@ -65,30 +114,21 @@ impl Repainter {
         self.paused.store(p, Relaxed);
     }
 
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Relaxed)
+    }
+
     /// The UI calls this at the start of every frame.
     pub fn frame_started(&self) {
         self.last_frame_us
             .store(self.base.elapsed().as_micros() as u64, Relaxed);
     }
 
-    /// New data is available (callable from any thread). Asks for one frame, no sooner than the
-    /// gap after the previous frame started; egui keeps the earliest request.
+    /// New data is available (callable from any thread, cheap): a frame will follow, no sooner than
+    /// the gap after the previous one started.
     pub fn request(&self) {
-        let Some(ctx) = self.ctx.get() else { return };
-        let gap = if self.paused.load(Relaxed) {
-            PAUSED_GAP
-        } else {
-            FRAME_GAP
-        };
-        let since = Duration::from_micros(
-            (self.base.elapsed().as_micros() as u64)
-                .saturating_sub(self.last_frame_us.load(Relaxed)),
-        );
-        if since >= gap {
-            ctx.request_repaint();
-        } else {
-            ctx.request_repaint_after(gap - since);
-        }
+        *self.dirty.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        self.wake.notify_one();
     }
 }
 
@@ -155,6 +195,8 @@ pub struct Engine {
     /// Set while events are being recorded (real capture) or fed (synthetic).
     pub recording_since: Mutex<Option<Instant>>,
     pub store_mb: AtomicUsize,
+    /// The strip has heat in view (set by the window each frame): the clock steps it.
+    pub strip_active: AtomicBool,
     /// A one-line result of the last export (or its error).
     pub notice: Mutex<String>,
     /// The running processes, loaded for the picker.
@@ -173,6 +215,7 @@ impl Engine {
             ..ViewConfig::default()
         }));
         let repaint = Arc::new(Repainter::new());
+        repaint.spawn_pacer();
         let mut capture = settings.capture;
         capture.procs = ProcFilter::new(&settings.targets);
         let engine = Arc::new(Engine {
@@ -191,6 +234,7 @@ impl Engine {
             targets: Mutex::new(settings.targets.clone()),
             recording_since: Mutex::new(None),
             store_mb: AtomicUsize::new(settings.store_bytes / (1024 * 1024)),
+            strip_active: AtomicBool::new(false),
             notice: Mutex::new(String::new()),
             processes: Mutex::new(None),
             user_query: Mutex::new(String::new()),
@@ -627,6 +671,8 @@ impl Engine {
                     };
                     let mut changed = generation != last_gen;
                     last_gen = generation;
+                    // The recording timer shows seconds.
+                    changed |= me.recording_for().is_some() && !me.repaint.is_paused();
                     if let Ok(g) = me.capture.lock()
                         && let Some(c) = g.as_ref()
                     {
@@ -645,6 +691,30 @@ impl Engine {
                     }
                     if changed {
                         me.repaint.request();
+                    }
+                }
+            });
+    }
+
+    /// Steps the thermal strip: one frame at each 250 ms boundary while it has heat in view and the
+    /// view is not paused. Idle, it only checks twice a second. (Asking for these frames from inside
+    /// `ui()` made egui draw each frame twice, so the window never does.)
+    pub fn spawn_strip_clock(self: &Arc<Self>) {
+        let me = Arc::clone(self);
+        let _ = std::thread::Builder::new()
+            .name("strip-clock".into())
+            .spawn(move || {
+                loop {
+                    if me.strip_active.load(Relaxed) && !me.repaint.is_paused() {
+                        std::thread::sleep(
+                            crate::strip::Strip::next_step(now_filetime())
+                                + Duration::from_millis(1),
+                        );
+                        if me.strip_active.load(Relaxed) && !me.repaint.is_paused() {
+                            me.repaint.request();
+                        }
+                    } else {
+                        std::thread::sleep(Duration::from_millis(500));
                     }
                 }
             });

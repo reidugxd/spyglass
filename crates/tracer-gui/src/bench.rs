@@ -18,6 +18,10 @@ pub struct Bench {
     /// Every frame time after the 5 s warm-up, for whole-run percentiles.
     all_frame_cpu_ms: Mutex<Vec<f32>>,
     events_seen: AtomicU64,
+    /// Start times (ms since main) of the first 80 frames after second 8, to see the cadence.
+    frame_times: Mutex<Vec<f64>>,
+    /// Why frames were requested (egui's repaint causes), counted per second.
+    causes: Mutex<std::collections::HashMap<String, u64>>,
 }
 
 fn since_process_ms() -> f64 {
@@ -34,6 +38,8 @@ impl Bench {
             frame_cpu_ms: Mutex::new(Vec::with_capacity(1 << 16)),
             all_frame_cpu_ms: Mutex::new(Vec::with_capacity(1 << 20)),
             events_seen: AtomicU64::new(0),
+            frame_times: Mutex::new(Vec::new()),
+            causes: Mutex::new(std::collections::HashMap::new()),
         }))
     }
 
@@ -60,6 +66,13 @@ impl Bench {
     /// not counting the wait for vsync).
     pub fn frame(&self, prev_cpu_seconds: Option<f32>) {
         self.frames.fetch_add(1, Relaxed);
+        let t = self.t0.elapsed().as_secs_f64();
+        if t > 8.0
+            && let Ok(mut v) = self.frame_times.lock()
+            && v.len() < 80
+        {
+            v.push(t * 1000.0);
+        }
         if let Some(s) = prev_cpu_seconds
             && let Ok(mut v) = self.frame_cpu_ms.lock()
             && v.len() < v.capacity()
@@ -99,7 +112,21 @@ impl Bench {
                 q(1.0)
             ),
         );
+        if let Ok(v) = self.frame_times.lock() {
+            let gaps: Vec<String> = v
+                .windows(2)
+                .map(|w| format!("{:.1}", w[1] - w[0]))
+                .collect();
+            self.milestone("frame_gaps_ms", &format!("\"gaps\":[{}]", gaps.join(",")));
+        }
         self.milestone("exit", "");
+    }
+
+    /// One frame was requested by `key` (a source location).
+    pub fn cause(&self, key: String) {
+        if let Ok(mut m) = self.causes.lock() {
+            *m.entry(key).or_insert(0) += 1;
+        }
     }
 
     pub fn events(&self, n: u64) {
@@ -143,10 +170,22 @@ impl Bench {
                     let (frames, calls) = (me.frames.load(Relaxed), me.ui_calls.load(Relaxed));
                     let ws = etw_core::winutil::memory_info()
                         .map_or(0.0, |m| m.working_set as f64 / 1048576.0);
+                    let causes = me.causes.lock().map_or_else(
+                        |_| String::new(),
+                        |mut m| {
+                            let mut v: Vec<_> = m.drain().collect();
+                            v.sort_by_key(|a| std::cmp::Reverse(a.1));
+                            v.iter()
+                                .take(10)
+                                .map(|(k, c)| format!("{k} x{c}"))
+                                .collect::<Vec<_>>()
+                                .join("; ")
+                        },
+                    );
                     me.milestone(
                         "sec",
                         &format!(
-                            "\"n\":{n},\"cpu_pct\":{cpu_pct:.2},\"ws_mb\":{ws:.1},\"frames\":{},\"ui_calls\":{},\"frame_cpu_ms_p50\":{:.2},\"frame_cpu_ms_p99\":{:.2},\"frame_cpu_ms_max\":{:.2},\"events_seen\":{}",
+                            "\"causes\":\"{causes}\",\"n\":{n},\"cpu_pct\":{cpu_pct:.2},\"ws_mb\":{ws:.1},\"frames\":{},\"ui_calls\":{},\"frame_cpu_ms_p50\":{:.2},\"frame_cpu_ms_p99\":{:.2},\"frame_cpu_ms_max\":{:.2},\"events_seen\":{}",
                             frames - last_frames,
                             calls - last_calls,
                             q(0.50),

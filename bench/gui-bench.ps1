@@ -70,6 +70,7 @@ if($Sections -contains 'feed'){
   Steady 'feed10k-min' @('--synthetic','10000','--minimized') '10k events/s, minimized (feed + store only)'
   Steady 'feed50k' @('--synthetic','50000') '50k events/s'
   Steady 'feed50k-min' @('--synthetic','50000','--minimized') '50k events/s, minimized (feed + store only)'
+  Steady 'demo' @('--demo') 'demo scenario (two lanes, bursts, thermal strip stepping)'
   M ""
 }
 if($Sections -contains 'real'){

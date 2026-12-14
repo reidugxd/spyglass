@@ -33,16 +33,27 @@ cargo build --release
   Closing stdout (`| head`, `jq` exits) is a normal stop.
 - The ETW session (`Spyglass-Trace`) is always stopped on exit, Ctrl+C, console close and panic. `logman query -ets` shows nothing afterwards.
 
-## Desktop window (`spyglass-gui`, work in progress)
+## Desktop window (`spyglass-gui`)
 
 ```
-.\target\release\spyglass-gui.exe --synthetic 10000        # no admin needed: a synthetic feed of 10k events/s
-.\target\release\spyglass-gui.exe --preload 1000000        # fill the store with 1M synthetic events in the background
-.\target\release\spyglass-gui.exe                          # click "Start capture": asks for administrator rights (UAC), reopens elevated and captures
-.\target\release\spyglass-gui.exe -p notepad.exe -o file,reg --autostart   # (elevated shell) capture right away
+.\target\release\spyglass-gui.exe --demo                    # a screenshot-ready scenario, no admin (see below)
+.\target\release\spyglass-gui.exe --synthetic 10000         # a synthetic feed of 10k events/s, no admin
+.\target\release\spyglass-gui.exe --preload 1000000         # 1M synthetic events in the background, to test scrolling
+.\target\release\spyglass-gui.exe                           # real: "Start capture" asks for administrator rights (UAC), reopens elevated and captures
+.\target\release\spyglass-gui.exe -p discord.exe -p steam.exe --autostart    # (elevated shell) capture those two right away
 ```
 
-The window opens at once and without admin rights; capture starts in the background. The event list is a first version (filters, the details panel and export come next).
+The window opens at once and without admin rights; capture starts in the background. From the top: the **target bar** (pick or type the processes to watch, Pause, Stop), the **thermal strip** (one lane per target, the last 60 seconds, colour = events per second on a logarithmic heat scale; hover for a cell's rate, click to jump the table to that moment), the **filter row** (event kinds, path contains, failures only, successful key opens), the **event table** (click a row to select it; "Details" shows the selected event as JSON with a Copy button) and the **status bar** (events/s, dropped, ETW lost, event store size with presets of 64 / 150 / 512 MB, elevated). "Export…" writes the filtered view or everything stored as JSONL in the CLI's schema.
+
+Changing the targets while recording restarts the capture with the new process filter; events in the short gap are not seen.
+
+**The screenshot/recording scenario:** `spyglass-gui.exe --demo` watches `discord.exe` and `steam.exe` (the targets are editable) with the last minute already on the strip: a long burst on the first lane about 33 seconds ago and a shorter one on the second about 12 seconds ago, then a new burst on each lane every 40 seconds, so something hot is always on the strip. The data is synthetic; the status bar says "demo data". The window opens at 1280x760.
+
+All colours, glyphs and sizes of the window live in `crates/tracer-gui/src/theme.rs` (one palette, tests enforce WCAG AA contrast and that the kind hues stay away from the heat ramp).
+
+### Fonts
+
+The window embeds three font files, all under the SIL Open Font License 1.1 (full texts and the exact changes in `crates/tracer-gui/assets/fonts/`): **Atkinson Hyperlegible Next** (Regular, Bold) for interface text, and **Iosevka** Regular (subset to Latin, Greek, Cyrillic, punctuation and a few symbols: 11.7 MB -> 101 KB) for paths, PIDs, times and numbers.
 
 ## A killed spyglass leaves its session running
 

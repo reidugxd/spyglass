@@ -9,7 +9,7 @@ use crate::{savedialog, theme};
 use eframe::egui::{self, Align, Color32, Layout, Margin, RichText, Sense, TextEdit, vec2};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use theme::P;
 use tracer_engine::model::Kind;
 use tracer_view::lock;
@@ -24,8 +24,6 @@ const STORE_PRESETS_MB: [usize; 3] = [64, 150, 512];
 
 pub struct App {
     engine: Arc<Engine>,
-    started: Instant,
-    quit_after: Option<Duration>,
     frames: u64,
     minimize_first: bool,
     table: Table,
@@ -76,16 +74,9 @@ fn number(n: u64) -> String {
 }
 
 impl App {
-    pub fn new(
-        engine: Arc<Engine>,
-        started: Instant,
-        quit_after: Option<Duration>,
-        minimize_first: bool,
-    ) -> Self {
+    pub fn new(engine: Arc<Engine>, minimize_first: bool) -> Self {
         App {
             engine,
-            started,
-            quit_after,
             frames: 0,
             minimize_first,
             table: Table::new(),
@@ -554,22 +545,19 @@ impl eframe::App for App {
             }
             b.ui_call();
             if first_pass {
+                for c in ui.ctx().repaint_causes() {
+                    b.cause(format!(
+                        "{}:{}",
+                        c.file.rsplit(['/', '\\']).next().unwrap_or(""),
+                        c.line
+                    ));
+                }
                 b.frame(frame.info().cpu_usage);
             }
         }
         if std::mem::take(&mut self.minimize_first) {
             ui.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
-        if let Some(q) = self.quit_after {
-            let elapsed = self.started.elapsed();
-            if elapsed >= q {
-                ui.send_viewport_cmd(egui::ViewportCommand::Close);
-            } else {
-                // Measurement aid only: lets an otherwise idle window close itself on time.
-                ui.request_repaint_after(q - elapsed);
-            }
-        }
-
         let shared = Arc::clone(&self.engine.shared);
         let paused = lock(&shared).is_paused();
         // A paused view is frozen, the strip included.
@@ -618,15 +606,9 @@ impl eframe::App for App {
             self.picker(ui.ctx());
         }
 
-        // Motion: only the strip. It steps once per cell while there is heat in view; the
-        // recording timer needs one frame a second. Nothing else asks for a frame.
-        if !paused {
-            if strip_out.active {
-                ui.request_repaint_after(Strip::next_step(now));
-            } else if self.engine.recording_for().is_some() {
-                ui.request_repaint_after(Duration::from_secs(1));
-            }
-        }
+        // Motion: only the strip. The window never asks for frames from here: a clock thread steps
+        // the strip while it has heat in view, the ticker advances the recording timer.
+        self.engine.strip_active.store(strip_out.active, Relaxed);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

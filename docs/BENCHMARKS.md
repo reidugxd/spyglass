@@ -534,3 +534,42 @@ The first frame never waits for the session or the snapshot (the real-capture ru
 Target: p99 under 8 ms at 10k events/s: **met (2.13 ms)**; "smooth at 50k": p99 2.5 ms, one outlier frame of 19.7 ms in the 40 s run (not investigated). Idle and paused CPU are unchanged from section 17 (0.00 % idle, 3.12 % paused with a 10k/s feed arriving, which is the generator). Honest comparison with the placeholder: the median frame cost is the same (about 1 ms) because egui already caches its own text layouts, so the table's gain here is the allocation discipline and a bounded per-frame cost, not a lower median; it should matter more on a larger window. The statistic changed too (section 17 reported the worst single second's p99, this section the whole run), so the two p99 figures are not comparable.
 
 **Caveat for section 17:** a TeamViewer session was also active during the S3 runs (found when checking: `TeamViewer_Desktop.exe` has been running since 08:16 on 2026-12-14), so those figures are provisional too. `gui-bench.ps1` now records, for every scenario, whether a remote-desktop session (TeamViewer_Desktop, AnyDesk, RDP) was active before and after the run.
+
+## 19. M7 S5: the thermal-camera design pass (release; `bench\gui-bench.ps1`, `bench/results/2026-12-14/summary-gui.md`)
+
+**What was built:** the window of the design brief (target bar, thermal strip, filter row, table + details drawer, status bar), the theme as data (`theme.rs`), embedded fonts, targets that restart the capture, export, process picker, store-size presets, and the `--demo` scenario. The look was checked against real screenshots of the running window (not only by tests).
+
+**Fonts: licenses and cost.** Atkinson Hyperlegible Next (Regular, Bold) and Iosevka v34.9.2 (Regular) are both under the SIL Open Font License 1.1 (Iosevka's `LICENSE.md` and Atkinson's `OFL.txt`; the font files' own license metadata say the same). Neither declares a Reserved Font Name, so the subset keeps its name; texts and the exact modification are in `crates/tracer-gui/assets/fonts/`. Only the three weights in use are embedded. Iosevka Regular was 11.7 MB, so it was subset (Latin, Greek, Cyrillic, punctuation, shapes, a few symbols; hinting and layout tables dropped) to **101 KB**; Atkinson (65 KB + 67 KB) was left whole.
+
+| | S4 (`4c408af`) | S5 | change |
+|---|---|---|---|
+| `spyglass-gui.exe` | 6,870,528 bytes | 7,766,528 bytes | **+896,000 bytes** (the three embedded fonts are 233 KB of it; the rest is new window code, menus, text edit, the save dialog) |
+| idle working set (3 alternating runs each, seconds 8-14) | 71.8 / 66.3 / 71.5 MB | 67.5 / 67.3 / 67.4 MB | no measurable change (run-to-run noise is larger than the difference) |
+| working set with 300k preloaded events | 123.3 MB | 117.5 MB | none |
+| first frame since process creation (same runs) | 260 / 241 / 240 ms | 251 / 247 / 267 ms | none |
+
+So the fonts cost 233 KB of binary and nothing measurable in RAM or start-up; subsetting Iosevka was worth it (11.7 MB of binary otherwise), subsetting Atkinson would save under 100 KB and was not done.
+
+**A defect found and fixed: frames drawn twice.** The demo scenario first ran at **89 frames/s against the 60 fps cap**. Frame gaps showed pairs (about 19.8 ms, then 0.7 ms later another frame). Cause: calling `request_repaint_after` from inside `ui()` (for the strip step and the recording timer) and, separately, eframe honouring an immediate cross-thread `request_repaint()` once for the request and once more for the frame it caused. Fix: the window never asks for frames from `ui()`; a strip-clock thread steps the strip on its 250 ms boundaries (only while it has heat in view), the 1 Hz ticker drives the recording timer, and one pacer thread (condition variable, 0 CPU when idle) turns every "new data" notification into one `request_repaint_after(1 ms)` per 16.7 ms. Result: **demo 51 frames/s, 10k events/s 54 frames/s** (the cap is 60; Windows' 15.6 ms timer granularity makes the pacer's sleeps slightly longer), and the frame gaps are clean 18-20 ms.
+
+**Frame and CPU numbers, final code (the run with a remote-desktop session active, so provisional):** seconds 6-30 of 30 s runs, whole-run frame CPU after a 5 s warm-up (eframe's per-frame figure, excluding the vsync wait):
+
+| scenario | process CPU | frames/s | frame CPU p50 | p99 | p99.9 | max | working set |
+|---|---|---|---|---|---|---|---|
+| idle, nothing arriving | **0.00 %** | 0 | - | - | - | - | 68 MB |
+| idle, minimized | **0.00 %** | 0 | - | - | - | - | 67 MB |
+| paused, 10k/s still arriving | 3.12 % | 1 | 0.39 ms | 0.75 ms | 0.75 ms | 0.75 ms | 97 MB |
+| 10k events/s | 14.05 % | 54 | 0.80 ms | **1.65 ms** | 3.18 ms | 4.64 ms | 103 MB |
+| 10k events/s, minimized (feed + store only) | 3.12 % | 0 | - | - | - | - | 91 MB |
+| 50k events/s | 18.74 % | 54 | 0.87 ms | **1.76 ms** | 4.11 ms | 4.84 ms | 185 MB |
+| 50k events/s, minimized (feed + store only) | 9.37 % | 0 | - | - | - | - | 161 MB |
+| demo (two lanes, bursts, strip stepping) | 9.37 % | 52 | 0.74 ms | 1.64 ms | 2.32 ms | 2.96 ms | 106 MB |
+| real capture, ambient load of this machine | 7.81 % | 7 | 0.57 ms | 1.75 ms | 1.86 ms | 1.86 ms | 98 MB |
+
+Start-up (10 runs): first frame **263 ms** median (max 296) since process creation, 209 ms since `main`; first synthetic event 12 ms; real capture: first frame 220 ms, capture ready 48 ms after `main` (session 1.5 ms, process snapshot 47 ms), first event 1,006 ms (ETW's flush timer).
+
+**An earlier batch of the same scenarios with NO remote-desktop session** (before the frame-pacing fix, so its frames/s is the doubled one for the demo, 89): idle 0.00 %; 10k events/s 9.37 % CPU, frame p99 1.08 ms, 61 frames/s; 50k events/s 14.06 % CPU, p99 1.21 ms, p99.9 3.89 ms, max 11.0 ms; demo 10.93 % CPU at 89 frames/s; first frame 240 ms median since process creation; real capture 1.56 % CPU. The no-remote numbers are lower than the provisional ones above (remote desktop costs about 4-5 % CPU and 20 ms of first frame here). **The final numbers must be re-run with no remote session connected** (`powershell -ExecutionPolicy Bypass -File bench\gui-bench.ps1 -Sections startup,idle,feed,real -Secs 30`); the script prints the remote-session state for every row.
+
+**egui's own allocations (information, `cargo test -p tracer-gui egui_per_frame -- --nocapture`):** 37 per frame with every visible row cached; about 195 more for each newly laid-out row (eight cells). Our table path (row access, cache hits, formatting new rows) stays at 0 allocations (test), unchanged by the new columns.
+
+**Not measured:** the effect of a larger window or a 4K display on frame time; the thermal strip's own cost separate from the rest (it redraws 4 times a second while it has heat); the elevated relaunch and the Save dialog (they need an interactive answer).

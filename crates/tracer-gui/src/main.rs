@@ -141,6 +141,7 @@ fn main() -> eframe::Result {
     );
     // Everything slow starts on background threads, in parallel with the window being created.
     engine.spawn_ticker();
+    engine.spawn_strip_clock();
     if args.paused {
         tracer_view::lock(&engine.shared).pause();
         engine.repaint.set_paused(true);
@@ -171,12 +172,15 @@ fn main() -> eframe::Result {
             theme::apply(&cc.egui_ctx);
             app_engine.repaint.set_ctx(cc.egui_ctx.clone());
             if let Some(q) = quit_after {
-                // One scheduled frame so an otherwise idle window can close itself.
-                cc.egui_ctx.request_repaint_after(q);
+                // Measurement aid: close the window on time, whatever it is doing.
+                let ctx = cc.egui_ctx.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(q);
+                    ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
+                    ctx.request_repaint();
+                });
             }
-            Ok(Box::new(app::App::new(
-                app_engine, t0, quit_after, minimized,
-            )))
+            Ok(Box::new(app::App::new(app_engine, minimized)))
         }),
     )?;
     engine.shutdown();
