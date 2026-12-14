@@ -465,3 +465,14 @@ Filter change on 1,000,000 stored events: time until the new index is visible (b
 - Not measured here: RSS of a process holding 1M events (heap, allocator slack, the 4-byte-per-matching-event index are extra), anything about a window. Correctness is covered by tests that compare the index with a one-by-one run of the filter after pushes, evictions and cancellations during a rebuild.
 
 **Proposed GUI store budget (to be confirmed by the owner):** **150 MB**. At 106 bytes per event that keeps about 1.4M events; in the all-unique worst case (260 bytes) about 575k. Past the budget the oldest chunk (2048 events) is evicted and the status bar must show it (`evicted`). The 1M-events-in-150 MB goal holds for the replay mix, not for the unique worst case. The CLI/TUI default stays 32 MB.
+
+## 16. M7: registry stress gate through the view push (2026-12-14, release, commit `1fc141a` + the hidden `--debug-view-sink` flag)
+
+`bench.ps1 -Sections stressview` (summary: `bench/results/2026-12-14/summary-stressview.md`). `--debug-view-sink` runs the same `ViewSink` as `--tui` (every event is packed into the chunked store, 32 MB budget) and reads the view state the way a renderer does (a `snapshot(50)` every 33 ms, a `tick()` per second), without a terminal (the agent has no TTY; the terminal's own drawing cost is not part of this). Registry loop, everything pushed, 2 runs:
+
+| | events/s | decode + push us/event | peak RAM | peak queue | channel drops | ETW lost |
+|---|---|---|---|---|---|---|
+| view push #1 / #2 | 47.8k / 52.7k | **2.29 / 2.19** | 49.9 / 51.5 MB | 18.2 / 17.5 MB | **0 / 0** | **0 / 0** |
+| JSON to a file, same loop (section 14) | 67.6k / 65.2k | 2.17 / 2.23 | 40.9 / 42.1 MB | 21.3 / 21.0 MB | 0 / 0 | 0 / 0 |
+
+`decode us/event` is the worker's busy time per event and includes the sink call, so it already contains the push into the store. The event rate was lower in the view runs because the load generator (a PowerShell registry loop) ran slower, not because spyglass fell behind (0 drops, queue peak lower); the per-event cost is the same within noise. Peak RAM is higher by about 9 MB (the 32 MB store filling with packed events plus its strings).

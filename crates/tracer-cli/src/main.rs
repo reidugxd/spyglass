@@ -103,6 +103,12 @@ struct Cli {
     #[arg(long, conflicts_with_all = ["json", "raw", "output"])]
     tui: bool,
 
+    /// Measurement aid: feed the same `ViewSink` as `--tui` and read the view state like a
+    /// renderer would (a snapshot at 30 Hz, a tick per second), without a terminal. Output is
+    /// discarded; use with `--stats`.
+    #[arg(long, hide = true, conflicts_with_all = ["tui", "json", "raw", "output"])]
+    debug_view_sink: bool,
+
     /// Measurement aid: byte budget of the TUI's event store, in MB.
     #[arg(long, hide = true, default_value_t = 32, value_name = "MB")]
     tui_store: usize,
@@ -298,7 +304,7 @@ fn run_cli() -> Result<ExitCode> {
     if cli.tui && !stdout_is_tty {
         anyhow::bail!("--tui needs a terminal on standard output (use --json for pipes)");
     }
-    let view = cli.tui.then(|| {
+    let view = (cli.tui || cli.debug_view_sink).then(|| {
         shared(ViewState::new(ViewConfig {
             store_bytes: cli.tui_store.saturating_mul(1024 * 1024),
             ..ViewConfig::default()
@@ -344,7 +350,7 @@ fn run_cli() -> Result<ExitCode> {
     let stall = cli.debug_stall.map(std::time::Duration::from_secs);
     let view_for_decode = view.clone();
     let gauge = Arc::clone(&queue_gauge);
-    let tui_mode = cli.tui;
+    let tui_mode = cli.tui || cli.debug_view_sink;
     let decode = std::thread::Builder::new()
         .name("spyglass-decode".into())
         .spawn(move || -> (WorkerStats, u64, bool) {
@@ -385,7 +391,7 @@ fn run_cli() -> Result<ExitCode> {
         .context("spawning the decode thread")?;
 
     let deadline = cli.duration.map(|s| started + Duration::from_secs(s));
-    if let Some(shared_view) = &view {
+    if let Some(shared_view) = view.as_ref().filter(|_| cli.tui) {
         let counters = trace.counters();
         let gauge = Arc::clone(&queue_gauge);
         let budget = cli.channel_capacity.saturating_mul(1024 * 1024);
@@ -419,10 +425,20 @@ fn run_cli() -> Result<ExitCode> {
             );
         }
     } else {
+        let mut last_tick = Instant::now();
         while !console::shutdown_requested()
             && deadline.is_none_or(|d| Instant::now() < d)
             && !cli.stop_file.as_deref().is_some_and(|f| f.exists())
         {
+            if let Some(v) = &view {
+                // What a renderer does: one snapshot per frame, one tick per second.
+                let mut g = tracer_view::lock(v);
+                if last_tick.elapsed() >= Duration::from_secs(1) {
+                    g.tick();
+                    last_tick = Instant::now();
+                }
+                std::hint::black_box(g.snapshot(50));
+            }
             if decode.is_finished() {
                 anyhow::bail!(
                     "the decode thread stopped unexpectedly (see the panic message above)"
@@ -433,7 +449,7 @@ fn run_cli() -> Result<ExitCode> {
                     "the ETW session '{SESSION_NAME}' was stopped by another process (a second spyglass or `logman stop`?)"
                 );
             }
-            std::thread::sleep(Duration::from_millis(25));
+            std::thread::sleep(Duration::from_millis(if view.is_some() { 33 } else { 25 }));
         }
     }
 

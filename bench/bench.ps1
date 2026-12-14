@@ -243,13 +243,15 @@ function Run-Spy($name,$argList,[scriptblock]$during,$secs){
   Remove-Item $memLogPath -ErrorAction SilentlyContinue
   return [pscustomobject]@{ name=$name; stats=$st; cpu=$max.cpu; peak_sampled=$max.peak/1MB; out_mb=$size/1MB; exit=$p.ExitCode; memlog=$ml }
 }
-if($Sections -contains 'stress'){
-  M "## Registry stress (extreme case: a PowerShell loop reading the registry as fast as it can)"
+if(($Sections -contains 'stress') -or ($Sections -contains 'stressview')){
+  M "## Registry stress (extreme case: a PowerShell loop reading the registry as fast as it can)$(if($Sections -notcontains 'stress'){' through the view push (--debug-view-sink: the TUI/GUI path without a terminal)'})"
   $work = '$end=(Get-Date).AddSeconds(11); while((Get-Date) -lt $end){ Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion" -ErrorAction SilentlyContinue | Out-Null; Get-ChildItem "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion" -ErrorAction SilentlyContinue | Out-Null }'
   $trace = Join-Path $scratch 'trace.jsonl'
   M "| variant | events/s | decode us/event | skipped or fast-closed before decode | CPU s / 10 s | peak RAM MB | peak queue MB | channel drops | ETW lost |"
   M "|---|---|---|---|---|---|---|---|---|"
-  foreach($v in @(@{n='-o reg -p __none__';a=@('-o','reg','-p','__none__','--json','-d','10','--stats','--output',$trace)}, @{n='-o reg (prints everything)';a=@('-o','reg','--json','-d','10','--stats','--output',$trace)})){
+  $variants = @(@{n='-o reg -p __none__';a=@('-o','reg','-p','__none__','--json','-d','10','--stats','--output',$trace)}, @{n='-o reg (prints everything)';a=@('-o','reg','--json','-d','10','--stats','--output',$trace)})
+  if($Sections -notcontains 'stress'){ $variants = @(@{n='-o reg --debug-view-sink (everything pushed to the view)';a=@('-o','reg','--debug-view-sink','-d','10','--stats')}) }
+  foreach($v in $variants){
     foreach($rep in 1..2){
       $during = { Start-Process powershell -ArgumentList '-NoProfile','-Command',$work -PassThru -WindowStyle Hidden }
       $r = Run-Spy ("stress-{0}-{1}" -f ($v.n -replace '[^\w]+','_'),$rep) $v.a $during 11
