@@ -346,6 +346,15 @@ impl SchemaCache {
         self.get_with(ev, schema_for_event)
     }
 
+    /// Cached entries (including the definitive "no schema" ones).
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
     /// `get` with an injectable fetcher (tests). Only a definitive "no such schema"
     /// (`ERROR_NOT_FOUND`) is cached as a failure; any other error may be transient and is retried
     /// on the next event of that kind.

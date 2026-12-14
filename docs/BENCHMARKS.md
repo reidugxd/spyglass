@@ -317,3 +317,54 @@ retention, tables of 2-3 MB, ETW buffers; not split further). The 64 MB budget w
 - Idle 12.6-14.1 -> 18.0 MB: explained (ambient load and the helper process of the `rest` runs; M4 and M5 binaries are equal).
 - Unproven and kept on: heap compaction (hint at idle, no effect on the soak slope or the burst peak). Longest single compaction: not recorded in these runs (the `--stats`
   line `longest=` was added afterwards).
+
+## 11. M5.1 overnight gate run (2026-12-14, elevated, `bench\overnight.ps1`; summaries in `bench/results/2026-12-14/`)
+
+Binary: working tree after commit f65f70a plus the new instruments (ETW buffer counters and, from the last run on, a `VirtualQuery` breakdown in `--mem-log`; hidden `--debug-stall`).
+Regression before the runs: fmt, clippy `-D warnings`, `cargo test --workspace` 3 times, and the admin `--ignored` live tests (M0-M4 acceptance, 1 thread): all green, `logman query -ets` empty afterwards.
+
+### 11.1 Soak, 60 minutes, all ops, JSON to a file, compaction ON (`summary-soak-012331.md`)
+| | |
+|---|---|
+| events | 36.8M (10.2k/s), decode 2.09 us/event, CPU 3.1 % of one core |
+| working-set slope, minutes 5-60 (least squares, 3,280 samples) | **0.00 MB/min** (minutes 30-60: -0.03) |
+| private bytes slope, minutes 5-60 / 30-60 | -0.01 / -0.03 MB/min |
+| process-heap allocated / committed slope, minutes 5-60 | +0.004 / +0.010 MB/min |
+| working set at 1 s / 5 min / 15 min / 30 min / 46 min / end | 9.5 / 13.3 / 18.1 / 19.5 / 20.5 / 19.0 MB |
+| ETW session buffers (`NumberOfBuffers` x 64 KB) | 48-54 (about 3.4 MB), never grew |
+
+**Flat-soak gate: MET** over 60 minutes (|slope| <= 0.2 MB/min). The +0.25..+0.39 MB/min of the 10-minute soaks was **warm-up, not a leak**: the working set climbs from 9.5 to
+about 19 MB during the first ~20 minutes (FileKey map 566 -> 3,300 entries, interner 850 -> 5,000-6,000 strings, heap committed 5 -> 9-10 MB) and then plateaus.
+A 10-minute soak cannot see the plateau; the gate should be judged on a run of 30 minutes or more. So the "private bytes grow +0.16 MB/min from an unknown source" of section 10.4 is
+the same warm-up: no slope source exists after the plateau. ETW buffers were the untested candidate and are excluded (constant, 3.4 MB, mapped memory).
+
+### 11.2 The soak contained a real external burst (it reproduces the "soak 1" event of M5)
+At minute 7.6 (23:33:09 by event time) one process, `BackgroundDownload.exe` (pid 37140), produced **648,775 file events in one second** (660k file + 22k registry in total; ETW counted
+1.95M events in the busiest tick of the mem-log). The queue hit its 64 MB budget (**2.58M events dropped over the hour, all in this burst**, ETW lost 0) and:
+- **peak working set 198.7 MB** (mem-log max 188.4, private max 184.5), back to 71 MB 4 s later and 19 MB at the end;
+- at the peak the default process heap held only **1-59 MB allocated and 17-74 MB committed**, the queue 0-64 MB, the containers under 1 MB, the ETW buffer pool 53-54 buffers:
+  **about 100-150 MB of private memory was NOT in our heap, queue, tables or ETW's buffer pool.** It appears and disappears within seconds and scales with the delivery rate
+  (not with the queue). Its owner is not identified (the `VirtualQuery` instrument was added after this run); the candidates are the ETW consumer path inside ntdll (event reordering
+  / buffer handling at about 2M events/s) or other heaps. It is not reproducible with burstgen (which reaches 23-97k events/s).
+- Decode never got the chance to fall behind in a way our counters show: the callback counted every event, and the drops are the queue budget doing its job.
+This is the 250 MB that M5 could not explain; it is now attributed to an external process (the burst) and located outside the process heap. **Open: what owns that memory.**
+
+### 11.3 Burst that fills the 64 MB budget (`summary-fill*.md`; burstgen 8 threads 40 s with the decode thread held back for 30 s by `--debug-stall 30`)
+| run | file events/s | drops | peak queue | peak working set (sampled) | overhead beyond fixed 10.1 MB + 64 MB |
+|---|---|---|---|---|---|
+| 012036 #1 | 43,102 | 46.4 % | 64 MB | 88.7 MB | 14.6 MB |
+| 012036 #2 | 97,479 | 51.0 % | 64 MB | 96.3 MB | 22.2 MB |
+| 022918 #1 | 33,877 | 46.2 % | 64 MB | 88.4 MB | 14.3 MB |
+| 022918 #2 | 34,605 | 49.8 % | 64 MB | 88.8 MB | 14.7 MB |
+
+The queue really fills (the first time this was tested) and its accounting holds: the heap's allocated bytes follow the queue within x0.98-1.03. The gate I wrote down in advance was
+peak <= 10.1 (fixed) + 64 (budget) + 8.4 (overhead F measured at the 8 MB budget) = 82.5 MB: **NOT met in all four runs (88.4-96.3 MB)**. The overhead at 64 MB is **14.3-14.7 MB when the delivery rate
+is about 35k events/s** and up to 22 MB at 97k events/s, not 8.4: the allocator's committed-but-free memory, 4.4 MB of mapped ETW buffers, about 5 MB of image pages and the tables all grow with the burst.
+The gate was NOT changed to fit. In a real burst the overhead is larger still (11.2). Mitigation that exists today: `--channel-capacity <MB>` (a 32 MB budget peaks about 32 MB lower).
+Not done: a smaller default budget (a decision for the owner: 64 MB means "up to about 90 MB RSS during a sustained burst", 200 MB if the 11.2 phenomenon repeats).
+
+### 11.4 M5.1 gate status after the overnight run
+- Flat working set after warm-up: **MET** (60 min, 0.00 MB/min). The earlier "not met" was a measurement window shorter than the warm-up.
+- Burst within budget + overhead at 64 MB: **NOT MET** (88.4-96.3 MB against 82.5); at 8 MB it was met. Overhead measured: 14.3-22.2 MB.
+- Unexplained: about 100-150 MB of private memory outside the heap during a 2M events/s external burst (11.2).
+- Heap compaction stays "unproven, harmless": longest compaction not recorded again; the plateau is flat with it on.

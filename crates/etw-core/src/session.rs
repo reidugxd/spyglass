@@ -23,6 +23,13 @@ pub struct EtwStats {
     pub realtime_buffers_lost: u32,
     pub log_buffers_lost: u32,
     pub buffers_written: u32,
+    /// Buffers the session has allocated now (between the configured minimum and maximum) and how
+    /// many of them are free. The pool grows with bursts and a real-time consumer holds a copy of
+    /// each delivered buffer, so this is the first suspect for memory that is not the heap.
+    pub number_of_buffers: u32,
+    pub free_buffers: u32,
+    /// Size of one buffer in KB.
+    pub buffer_size_kb: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -147,7 +154,32 @@ impl PropertiesBuffer {
             realtime_buffers_lost: p.RealTimeBuffersLost,
             log_buffers_lost: p.LogBuffersLost,
             buffers_written: p.BuffersWritten,
+            number_of_buffers: p.NumberOfBuffers,
+            free_buffers: p.FreeBuffers,
+            buffer_size_kb: p.BufferSize,
         }
+    }
+}
+
+/// Reads the ETW-side counters of a running session by name (`ControlTraceW` QUERY, no handle
+/// needed). `Ok(None)` if no such session exists. Cheap enough to call once a second.
+pub fn query_session_by_name(name: &str) -> Result<Option<EtwStats>> {
+    let mut props = PropertiesBuffer::new(name, None);
+    let wname = to_wide(name);
+    // SAFETY: a zero handle selects the session by name; `wname` is NUL-terminated and
+    // `props` is a correctly sized EVENT_TRACE_PROPERTIES buffer, both live for the call.
+    let rc = unsafe {
+        ControlTraceW(
+            CONTROLTRACE_HANDLE::default(),
+            PCWSTR(wname.as_ptr()),
+            props.as_mut_ptr(),
+            EVENT_TRACE_CONTROL_QUERY,
+        )
+    };
+    match check("ControlTraceW(query by name)", rc) {
+        Ok(()) => Ok(Some(props.stats())),
+        Err(Error::NotFound) => Ok(None),
+        Err(e) => Err(e),
     }
 }
 

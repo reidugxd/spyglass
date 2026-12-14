@@ -1,0 +1,16 @@
+﻿mem-log: 29 lines; working set max 34.6 MB at t=27.4 s, last 23.2 MB; private max 30.8 MB; heap live max n/a (no mem-profile) MB
+process heap (OS view): committed max 26.9 MB (allocated then 6.7 MB, at t=4.0 s); at the last line committed 16.8 MB, allocated 3.2 MB; private max 30.8 MB
+queue peak bytes 67108819; drops at the end: file 1299154 registry 165444 process 7149
+containers at the line with the highest working set (name len cap est_bytes), biggest first:
+  file.keys              len=14518    cap=28635    ~1,055 KB
+  file.keys.order        len=17269    cap=28736    ~449 KB
+  file.interner          len=2631     cap=3584     ~289 KB
+  file.tombstones.order  len=2152     cap=3616     ~85 KB
+  processes              len=371      cap=446      ~74 KB
+  reg.tombstones         len=438      cap=1779     ~66 KB
+  file.tombstones        len=1461     cap=1768     ~65 KB
+  reg.tombstones.order   len=849      cap=2614     ~61 KB
+busiest second: 2026-12-13T23:21:31.000000Z total=112853 file=58422 registry=54076 process=355 pids=36
+  pid 38344 cleanmgr.exe file=22133 registry=19563 process=104
+  pid 33392 MoUsoCoreWorker.exe file=8738 registry=18879 process=67
+  pid 4348 svchost.exe file=14796 registry=14 process=0

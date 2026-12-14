@@ -1,0 +1,16 @@
+﻿mem-log: 3513 lines; working set max 188.4 MB at t=459.1 s, last 19.0 MB; private max 184.5 MB; heap live max n/a (no mem-profile) MB
+process heap (OS view): committed max 74.3 MB (allocated then 59.2 MB, at t=458.0 s); at the last line committed 9.3 MB, allocated 1.9 MB; private max 184.5 MB
+queue peak bytes 67108864; drops at the end: file 2555226 registry 23924 process 60
+containers at the line with the highest working set (name len cap est_bytes), biggest first:
+  file.interner          len=2683     cap=3584     ~404 KB
+  file.keys              len=1854     cap=3584     ~132 KB
+  processes              len=363      cap=861      ~118 KB
+  file.keys.order        len=3325     cap=4096     ~64 KB
+  reg.tombstones.order   len=1171     cap=1556     ~36 KB
+  reg.keys.order         len=1406     cap=2296     ~36 KB
+  reg.keys               len=319      cap=896      ~33 KB
+  file.objects           len=249      cap=717      ~33 KB
+busiest second: 2026-12-13T23:33:09.000000Z total=682225 file=660042 registry=22183 process=0 pids=32
+  pid 37140 BackgroundDownload.exe file=648775 registry=580 process=0
+  pid 35464 MoUsoCoreWorker.exe file=7208 registry=15456 process=0
+  pid 4 System file=3706 registry=0 process=0

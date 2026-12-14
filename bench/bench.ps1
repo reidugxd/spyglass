@@ -25,7 +25,9 @@ param(
   [string[]]$BuildOnly = @(),
   [int]$BuildReps = 3,
   # Extra arguments for every spyglass run (e.g. `--no-heap-compact` for an A/B in the same session).
-  [string[]]$SpyArgs = @()
+  [string[]]$SpyArgs = @(),
+  # `fill` section: repetitions.
+  [int]$FillReps = 2
 )
 $ErrorActionPreference = 'Continue'
 # `-File` passes `-Sections a,b` as ONE string: split it.
@@ -156,6 +158,8 @@ function Summarize-MemLog([string]$path){
       tomb_order_len=(& $cget $r 'file.tombstones.order' 1); tomb_order_cap=(& $cget $r 'file.tombstones.order' 2)
       pend_order_len=(& $cget $r 'file.pending.order' 1); pend_order_cap=(& $cget $r 'file.pending.order' 2)
       interned=(& $cget $r 'file.interner' 1)
+      etw_buffers=$r.etw_buffers.buffers; etw_free=$r.etw_buffers.free; etw_kb=$r.etw_buffers.kb
+      vm_private=$r.vm.private; vm_mapped=$r.vm.mapped; vm_image=$r.vm.image; heaps_n=$r.vm.heaps; heaps_commit=$r.vm.heaps_commit; heaps_alloc=$r.vm.heaps_alloc; largest_private=$r.vm.largest_private
     }
   })
   [pscustomobject]@{ text=($L -join "`r`n"); ws_max=$peak.ws_mb; ws_last=$last.ws_mb; private_max=$maxPriv; heap_max=$maxHeap; rows=$rows.Count; timeline=$timeline }
@@ -315,6 +319,34 @@ if($Sections -contains 'burstfile'){
     }
     M ""
     M "(per-run mem-log summaries: stats\memlog-burstfile-*.txt)"
+    M ""
+  }
+}
+# ---- fill: the 64 MB budget filled for real (M5.1 burst gate) --------------------------------------
+# burstgen alone is slower than the decoder and never fills the queue, so the decode thread is held back
+# with the hidden `--debug-stall 30` while real ETW events pile up; it is then released and drains. Gate:
+# peak working set <= fixed 10.1 MB (-d 0) + budget + overhead F 8.4 MB (BENCHMARKS 10.6); drops counted.
+if($Sections -contains 'fill'){
+  M "## Budget fill (burstgen 8 threads 40 s, decode stalled for the first 30 s, default 64 MB budget, all ops, JSON to a file; spyglass runs 66 s)"
+  $trace = Join-Path $scratch 'trace.jsonl'
+  Push-Location $repo
+  & $cargo build --release --example burstgen -p tracer-cli 2>&1 | Out-Null
+  Pop-Location
+  $gen = Join-Path $repo 'target\release\examples\burstgen.exe'
+  if(-not (Test-Path $gen)){ M "**burstgen.exe was not built** ($gen); this section is skipped." }
+  else {
+    M "| run | file events/s (ETW) | forwarded | drops | drop % | peak queue MB | peak WS MB (sampled) | ws max / last MB (mem-log) | private max MB | ETW lost | gate (WS <= 82.5) |"
+    M "|---|---|---|---|---|---|---|---|---|---|---|"
+    foreach($rep in 1..$FillReps){
+      $a = @('--json','-d','60','--stats','--output',$trace,'--debug-stall','30','--mem-log',$memLogPath)
+      $during = { Start-Process $gen -ArgumentList '--threads','8','--secs','40' -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $scratch 'gen.txt') }
+      $r = Run-Spy ("fill-{0}" -f $rep) $a $during 66
+      $s = $r.stats; $ml = $r.memlog
+      Remove-Item (Join-Path $scratch 'gen.txt') -ErrorAction SilentlyContinue
+      $gate = if($r.peak_sampled -le 82.5){ 'met' } else { 'NOT met' }
+      M ("| #{0} | {1} | {2} | {3} | {4} | {5} | {6} | {7} / {8} | {9} | {10} | {11} |" -f $rep,(Fmt ($s.file_ev/$s.window_s) 0),(Fmt $s.forwarded 0),(Fmt $s.dropped 0),(Fmt (100*$s.dropped/[math]::Max(1,$s.dropped+$s.forwarded)) 1),(Fmt $s.peak_queue_mb),(Fmt $r.peak_sampled),(Fmt $ml.ws_max),(Fmt $ml.ws_last),(Fmt $ml.private_max),(Fmt $s.etw_lost 0),$gate)
+      Start-Sleep -Seconds 10
+    }
     M ""
   }
 }
@@ -510,7 +542,7 @@ if($Sections -contains 'soak'){
     foreach($r in $tail){ $x=$r.t/60.0; $sx+=$x; $sy+=$r.ws; $sxy+=$x*$r.ws; $sxx+=$x*$x }
     $den = $n*$sxx-$sx*$sx; if([math]::Abs($den) -gt 1e-9){ $slope = ($n*$sxy-$sx*$sy)/$den }
   }
-  M "- working set slope, minutes 5-10: $(Fmt $slope 2) MB/min (least squares over $($tail.Count) 1-s samples)"
+  M "- working set slope, minutes 5-$([int]($SoakSeconds/60)): $(Fmt $slope 2) MB/min (least squares over $($tail.Count) 1-s samples)"
   if($ml){ M "- mem-log summary: stats\memlog-soak-$runId.txt (max ws $(Fmt $ml.ws_max) MB, private max $(Fmt $ml.private_max) MB)" }
   M "- samples: $($rows.Count) (every 1 s); working set MB: min $(Fmt ($ws | Measure-Object -Minimum).Minimum), median $(Fmt (Median $ws)), max $(Fmt ($ws | Measure-Object -Maximum).Maximum); peak working set at exit $(Fmt $st.peak_ws_mb) MB"
   M "- median working set of the first 2 minutes: $(Fmt $firstWs) MB; of the last 2 minutes: $(Fmt $lastWs) MB (growth $(Fmt ($lastWs-$firstWs)) MB)"

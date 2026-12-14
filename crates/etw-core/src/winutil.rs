@@ -8,7 +8,8 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Memory::{
-    GetProcessHeap, HEAP_FLAGS, HEAP_SUMMARY, HeapCompact, HeapSummary,
+    GetProcessHeap, GetProcessHeaps, HEAP_FLAGS, HEAP_SUMMARY, HeapCompact, HeapSummary,
+    MEM_COMMIT, MEM_IMAGE, MEM_MAPPED, MEM_PRIVATE, MEMORY_BASIC_INFORMATION, VirtualQuery,
 };
 use windows::Win32::System::ProcessStatus::{
     GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
@@ -181,6 +182,78 @@ pub fn process_heap_info() -> Option<HeapInfo> {
         committed: s.cbCommitted as u64,
         reserved: s.cbReserved as u64,
     })
+}
+
+/// Where the committed memory of this process sits, by VirtualQuery (M5.1: private bytes kept
+/// growing while the default heap did not, so the next question is "which kind of memory").
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VmSummary {
+    /// Committed `MEM_PRIVATE` bytes (heaps, stacks, VirtualAlloc): the private-bytes number.
+    pub private: u64,
+    /// Committed `MEM_MAPPED` bytes (shared sections; ETW buffers would show here).
+    pub mapped: u64,
+    /// Committed `MEM_IMAGE` bytes (the exe and DLLs).
+    pub image: u64,
+    /// Heaps in the process and their summed committed / allocated bytes.
+    pub heaps: u32,
+    pub heaps_committed: u64,
+    pub heaps_allocated: u64,
+    /// Largest single committed private region (a big VirtualAlloc shows up here).
+    pub largest_private_region: u64,
+}
+
+/// Walks the address space with `VirtualQuery` and sums every heap with `HeapSummary`. A few
+/// thousand regions: about a millisecond, call it once a second at most.
+pub fn vm_summary() -> Option<VmSummary> {
+    let mut v = VmSummary::default();
+    let mut addr: usize = 0;
+    loop {
+        let mut mbi = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: `mbi` is a correctly sized, writable MEMORY_BASIC_INFORMATION that outlives the
+        // call; querying an unmapped address is allowed and reports a free region.
+        let got = unsafe {
+            VirtualQuery(
+                Some(addr as *const core::ffi::c_void),
+                &mut mbi,
+                size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
+        if got == 0 {
+            break;
+        }
+        if mbi.State == MEM_COMMIT {
+            let size = mbi.RegionSize as u64;
+            if mbi.Type == MEM_PRIVATE {
+                v.private += size;
+                v.largest_private_region = v.largest_private_region.max(size);
+            } else if mbi.Type == MEM_MAPPED {
+                v.mapped += size;
+            } else if mbi.Type == MEM_IMAGE {
+                v.image += size;
+            }
+        }
+        let next = (mbi.BaseAddress as usize).checked_add(mbi.RegionSize);
+        match next {
+            Some(n) if n > addr => addr = n,
+            _ => break,
+        }
+    }
+    let mut handles = [HANDLE::default(); 128];
+    // SAFETY: the slice is writable for its whole length; the call fills at most that many handles.
+    let n = unsafe { GetProcessHeaps(&mut handles) } as usize;
+    v.heaps = n as u32;
+    for h in handles.iter().take(n.min(handles.len())) {
+        let mut s = HEAP_SUMMARY {
+            cb: size_of::<HEAP_SUMMARY>() as u32,
+            ..HEAP_SUMMARY::default()
+        };
+        // SAFETY: `h` came from GetProcessHeaps a moment ago, `s.cb` is set and `s` outlives the call.
+        if unsafe { HeapSummary(*h, 0, &mut s) }.as_bool() {
+            v.heaps_allocated += s.cbAllocated as u64;
+            v.heaps_committed += s.cbCommitted as u64;
+        }
+    }
+    Some(v)
 }
 
 /// Asks the process heap to coalesce adjacent free blocks and decommit large free ranges
@@ -382,6 +455,17 @@ mod tests {
         drop(garbage);
         assert!(compact_process_heap().is_some(), "compaction must work");
         assert!(process_heap_info().is_some());
+    }
+
+    #[test]
+    fn the_address_space_summary_accounts_for_this_process() {
+        let v = vm_summary().unwrap();
+        assert!(v.private > 0 && v.image > 0 && v.heaps >= 1);
+        assert!(
+            v.heaps_committed <= v.private,
+            "heap segments are private memory"
+        );
+        assert!(v.largest_private_region <= v.private);
     }
 
     #[test]

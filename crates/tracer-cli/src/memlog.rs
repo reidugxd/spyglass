@@ -14,7 +14,7 @@
 use crate::heap::heap_stats;
 use etw_core::consumer::{CounterSnapshot, Counters};
 use etw_core::time::filetime_to_rfc3339;
-use etw_core::winutil::{memory_info, process_heap_info};
+use etw_core::winutil::{memory_info, process_heap_info, vm_summary};
 use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -87,6 +87,14 @@ impl MemLog {
         let heap = heap_stats();
         // The OS view of the same heap: committed minus allocated is what the allocator holds.
         let os_heap = process_heap_info();
+        let vm = vm_summary().map(|v| {
+            let mb = |b: u64| (b as f64 / MB * 10.0).round() / 10.0;
+            json!({
+                "private": mb(v.private), "mapped": mb(v.mapped), "image": mb(v.image),
+                "heaps": v.heaps, "heaps_commit": mb(v.heaps_committed),
+                "heaps_alloc": mb(v.heaps_allocated), "largest_private": mb(v.largest_private_region),
+            })
+        });
         let out_bytes = self
             .output_path
             .as_ref()
@@ -124,6 +132,12 @@ impl MemLog {
                 })
             })
             .collect();
+        // ETW's own buffer pool (the consumer-side copies live outside our heap): allocated buffers,
+        // free ones and the size of one, from a by-name QUERY.
+        let etw = etw_core::session::query_session_by_name("Spyglass-Trace")
+            .ok()
+            .flatten()
+            .map(|e| json!({"buffers": e.number_of_buffers, "free": e.free_buffers, "kb": e.buffer_size_kb}));
         let line = json!({
             "t": (t.elapsed.as_secs_f64() * 10.0).round() / 10.0,
             "ws_mb": (mem.working_set as f64 / MB * 10.0).round() / 10.0,
@@ -138,6 +152,8 @@ impl MemLog {
             "drops": per_provider(now.drops),
             "received": t.received,
             "decoded": t.decoded,
+            "etw_buffers": etw,
+            "vm": vm,
             "out_bytes": out_bytes,
             "containers": containers,
             "seconds": seconds,
