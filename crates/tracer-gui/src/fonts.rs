@@ -1,5 +1,5 @@
 //! Embedded fonts (SIL OFL 1.1, see `assets/fonts/README.md`): Atkinson Hyperlegible Next for UI
-//! text, Iosevka (the default, narrow width) for paths, PIDs, times and numbers. Iosevka also
+//! text, Phosphor (icons, a 16-glyph subset), Iosevka (the default, narrow width) for paths, PIDs, times and numbers. Iosevka also
 //! backs the proportional family for the few symbols Atkinson lacks (the kind glyphs, the failure
 //! cross). Only three files are embedded.
 
@@ -9,6 +9,7 @@ use std::sync::Arc;
 const ATKINSON_REGULAR: &[u8] =
     include_bytes!("../assets/fonts/AtkinsonHyperlegibleNext-Regular.ttf");
 const ATKINSON_BOLD: &[u8] = include_bytes!("../assets/fonts/AtkinsonHyperlegibleNext-Bold.ttf");
+const PHOSPHOR: &[u8] = include_bytes!("../assets/fonts/Phosphor-subset.ttf");
 const IOSEVKA_REGULAR: &[u8] = include_bytes!("../assets/fonts/Iosevka-Regular-subset.ttf");
 
 /// The family for strong UI text (target names, the recording state).
@@ -22,6 +23,7 @@ pub fn install(ctx: &Context) {
         ("atkinson", ATKINSON_REGULAR),
         ("atkinson-bold", ATKINSON_BOLD),
         ("iosevka", IOSEVKA_REGULAR),
+        ("phosphor", PHOSPHOR),
     ] {
         fonts
             .font_data
@@ -35,6 +37,11 @@ pub fn install(ctx: &Context) {
         .entry(FontFamily::Monospace)
         .or_default()
         .insert(0, "iosevka".to_owned());
+    // The icons live in their own family so nothing else can pick a glyph from the private-use area.
+    fonts.families.insert(
+        FontFamily::Name("icons".into()),
+        vec!["phosphor".to_owned()],
+    );
     fonts.families.insert(
         bold(),
         vec![

@@ -43,7 +43,7 @@ cargo build --release
 .\target\release\spyglass-gui.exe -p discord.exe -p steam.exe --autostart    # (elevated shell) capture those two right away
 ```
 
-The window opens at once and without admin rights; capture starts in the background. From the top: the **target bar** (pick or type the processes to watch, Pause, Stop), the **thermal strip** (one lane per target, the last 60 seconds, colour = events per second on a logarithmic heat scale; hover for a cell's rate, click to jump the table to that moment), the **filter row** (event kinds, path contains, failures only, successful key opens), the **event table** (click a row to select it; "Details" shows the selected event as JSON with a Copy button) and the **status bar** (events/s, dropped, ETW lost, event store size with presets of 64 / 150 / 512 MB, elevated). "Export…" writes the filtered view or everything stored as JSONL in the CLI's schema.
+The window opens at once and without admin rights; capture starts in the background. From the top: the **target bar** (pick or type the processes to watch, Pause, Stop), the **thermal strip** (one lane per target, the last 60 seconds, colour = events per second on a logarithmic heat scale; hover for a cell's rate, click to jump the table to that moment), the **filter row** (event kinds, path contains, failures only, successful key opens), the **event table** (every row has an icon that shows what happened: a pencil for a write, a trash can for a delete, a key for a registry open, ... hover it for the words or press the "?" button for the legend; click a row to select it; "Details" shows the selected event as JSON with a Copy button) and the **status bar** (events/s, dropped, ETW lost, event store size with presets of 64 / 150 / 512 MB, elevated). "Export…" writes the filtered view or everything stored as JSONL in the CLI's schema.
 
 Changing the targets while recording restarts the capture with the new process filter; events in the short gap are not seen.
 
@@ -53,7 +53,7 @@ All colours, glyphs and sizes of the window live in `crates/tracer-gui/src/theme
 
 ### Fonts
 
-The window embeds three font files, all under the SIL Open Font License 1.1 (full texts and the exact changes in `crates/tracer-gui/assets/fonts/`): **Atkinson Hyperlegible Next** (Regular, Bold) for interface text, and **Iosevka** Regular (subset to Latin, Greek, Cyrillic, punctuation and a few symbols: 11.7 MB -> 101 KB) for paths, PIDs, times and numbers.
+The window embeds four font files (full license texts and the exact changes in `crates/tracer-gui/assets/fonts/`): **Phosphor Icons** (MIT, a 16-glyph subset) for the event icons, and, under the SIL Open Font License 1.1, **Atkinson Hyperlegible Next** (Regular, Bold) for interface text, and **Iosevka** Regular (subset to Latin, Greek, Cyrillic, punctuation and a few symbols: 11.7 MB -> 101 KB) for paths, PIDs, times and numbers.
 
 ## A killed spyglass leaves its session running
 

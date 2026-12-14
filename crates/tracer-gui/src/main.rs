@@ -77,6 +77,10 @@ struct Args {
     #[arg(long, hide = true)]
     paused: bool,
 
+    /// Open the icon legend at start (handy for screenshots).
+    #[arg(long, hide = true)]
+    legend: bool,
+
     /// Measurement aid: start minimized.
     #[arg(long, hide = true)]
     minimized: bool,
@@ -155,6 +159,7 @@ fn main() -> eframe::Result {
     }
 
     let minimized = args.minimized;
+    let legend = args.legend;
     let quit_after = args.quit_after.map(Duration::from_secs);
     let viewport = eframe::egui::ViewportBuilder::default()
         .with_title("Spyglass")
@@ -180,7 +185,7 @@ fn main() -> eframe::Result {
                     ctx.request_repaint();
                 });
             }
-            Ok(Box::new(app::App::new(app_engine, minimized)))
+            Ok(Box::new(app::App::new(app_engine, minimized, legend)))
         }),
     )?;
     engine.shutdown();

@@ -573,3 +573,13 @@ Start-up (10 runs): first frame **263 ms** median (max 296) since process creati
 **egui's own allocations (information, `cargo test -p tracer-gui egui_per_frame -- --nocapture`):** 37 per frame with every visible row cached; about 195 more for each newly laid-out row (eight cells). Our table path (row access, cache hits, formatting new rows) stays at 0 allocations (test), unchanged by the new columns.
 
 **Not measured:** the effect of a larger window or a 4K display on frame time; the thermal strip's own cost separate from the rest (it redraws 4 times a second while it has heat); the elevated relaunch and the Save dialog (they need an interactive answer).
+
+## 20. M7 S5: event icons (Phosphor, subset)
+
+The abstract kind glyphs were replaced by one icon per event chosen by (kind, op), from Phosphor Icons (MIT; the `egui-phosphor` 0.15 crate also supports egui 0.38 and is MIT OR Apache-2.0, but it embeds whole fonts with no subsetting, so the official `Phosphor.ttf` (Regular, 488,636 bytes) was subset directly with fontTools to the 16 glyphs the window uses: **4,784 bytes**).
+
+| | before icons (navy palette build) | with icons | change |
+|---|---|---|---|
+| `spyglass-gui.exe` | 7,803,904 bytes | 7,831,040 bytes | **+27,136 bytes** (the font subset is 4,784 of it; the rest is the legend window and the icon table) |
+
+Colour contrast: a test checks every event icon colour (the kind hue, and the muted twin used for Unload, which is the hue mixed 55 % toward the secondary text colour) against base, raised and selected: all at least 4.5:1. The mapping is data in `theme.rs` (`EVENTS`), with tests that every event the normalizers emit has its own, non-dot icon, that icons within a kind differ, that every other (kind, op) pair gets the neutral dot, and that the embedded font really contains each icon (glyph lookup in a headless egui context).

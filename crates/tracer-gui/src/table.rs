@@ -43,7 +43,7 @@ pub struct Layout {
 
 /// Characters of the fixed columns and the gaps between them (two characters between columns).
 const FIXED: [u16; COLS] = [12, 18, 7, 1, 11, 0, 0, 26];
-const FIXED_WIDTH_CHARS: usize = 12 + 2 + 18 + 2 + 7 + 2 + 1 + 1 + 11 + 2 + 2 + 26;
+const FIXED_WIDTH_CHARS: usize = 12 + 2 + 18 + 2 + 7 + 2 + 1 + 2 + 11 + 2 + 2 + 26;
 
 impl Layout {
     pub fn for_width(width_chars: usize) -> Self {
@@ -179,7 +179,9 @@ fn format_row<G>(cells: &mut [Cell<G>; COLS], r: &RowData, l: &Layout) {
         usize::from(l.chars[C_PROC]),
     );
     let _ = write!(cells[C_PID].text, "{}", r.pid);
-    cells[C_GLYPH].text.push_str(theme::kind_glyph(r.kind));
+    cells[C_GLYPH]
+        .text
+        .push(theme::event_icon(r.kind, r.op).icon.glyph());
     cells[C_OP].text.push_str(r.op.as_str());
     match r.path.as_deref() {
         Some(p) => push_path(cells, p, l.path_chars()),
@@ -218,7 +220,7 @@ fn push_path<G>(cells: &mut [Cell<G>; COLS], path: &str, max: usize) {
 fn cell_color(col: usize, r: &RowData) -> Color32 {
     match col {
         C_TIME | C_PID | C_DIR => P.secondary,
-        C_GLYPH => theme::kind_color(r.kind),
+        C_GLYPH => theme::icon_color(r.kind, theme::event_icon(r.kind, r.op).dim),
         C_RESULT => P.fail,
         C_NAME => theme::name_color(r.severity),
         _ => P.text,
@@ -240,6 +242,7 @@ pub struct Table {
     rows: Vec<RowData>,
     ppp: f32,
     font: FontId,
+    icon_font: FontId,
     /// The selected row (a sequence number; rows never change once stored).
     pub selected: Option<u64>,
     pending_offset: Option<f32>,
@@ -256,6 +259,7 @@ impl Table {
             rows: Vec::with_capacity(256),
             ppp: 0.0,
             font: theme::mono_font(),
+            icon_font: theme::icon_font(theme::ROW_ICON_SIZE),
             selected: None,
             pending_offset: None,
             viewport_h: 400.0,
@@ -349,6 +353,17 @@ impl Table {
                 cw,
                 &layout,
             );
+            // The icon says what the event does; hovering it says so in words.
+            if let Some(pos) = resp.hover_pos() {
+                let row = ((pos.y - rect.top()) / theme::ROW_HEIGHT).floor().max(0.0) as usize;
+                if let Some(r) = row.checked_sub(first).and_then(|k| self.rows.get(k))
+                    && pos.x >= g.x(C_GLYPH) - 4.0
+                    && pos.x <= g.x(C_GLYPH) + 2.5 * cw
+                {
+                    resp.clone()
+                        .on_hover_text(theme::icon_tooltip(r.kind, r.op));
+                }
+            }
             for (k, r) in self.rows.iter().enumerate() {
                 let y = rect.top() + (first + k) as f32 * theme::ROW_HEIGHT;
                 if self.selected == Some(r.seq) {
@@ -372,7 +387,11 @@ impl Table {
                         // egui's own work, once per row (it takes the text by value).
                         cell.galley = Some(painter.layout_no_wrap(
                             cell.text.clone(),
-                            self.font.clone(),
+                            if c == C_GLYPH {
+                                self.icon_font.clone()
+                            } else {
+                                self.font.clone()
+                            },
                             cell_color(c, r),
                         ));
                     }
@@ -413,7 +432,7 @@ impl Geometry {
         xs[C_PROC] = xs[C_TIME] + step(C_TIME);
         xs[C_PID] = xs[C_PROC] + step(C_PROC);
         xs[C_GLYPH] = xs[C_PID] + step(C_PID);
-        xs[C_OP] = xs[C_GLYPH] + 2.0 * cw;
+        xs[C_OP] = xs[C_GLYPH] + 3.0 * cw;
         xs[C_DIR] = xs[C_OP] + step(C_OP);
         xs[C_NAME] = xs[C_DIR];
         xs[C_RESULT] = right - f32::from(l.chars[C_RESULT]) * cw;
@@ -571,7 +590,13 @@ mod tests {
         let c = cache.cells(i);
         assert_eq!(c[C_PROC].text, "proc7.exe");
         assert_eq!(c[C_PID].text, "1007");
-        assert_eq!(c[C_GLYPH].text, "●");
+        assert_eq!(
+            c[C_GLYPH].text,
+            theme::event_icon(Kind::Registry, Op::SetValue)
+                .icon
+                .glyph()
+                .to_string()
+        );
         assert_eq!(c[C_OP].text, "SetValue");
         assert_eq!(c[C_NAME].text, "file_000007.dat");
         assert!(c[C_DIR].text.starts_with("C:\\Users") && c[C_DIR].text.ends_with('\\'));

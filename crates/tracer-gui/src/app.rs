@@ -35,6 +35,7 @@ pub struct App {
     adding_target: bool,
     target_text: String,
     picker_open: bool,
+    legend_open: bool,
     picker_filter: String,
     query_text: String,
     at_bottom: bool,
@@ -74,7 +75,7 @@ fn number(n: u64) -> String {
 }
 
 impl App {
-    pub fn new(engine: Arc<Engine>, minimize_first: bool) -> Self {
+    pub fn new(engine: Arc<Engine>, minimize_first: bool, legend_open: bool) -> Self {
         App {
             engine,
             frames: 0,
@@ -88,6 +89,7 @@ impl App {
             adding_target: false,
             target_text: String::new(),
             picker_open: false,
+            legend_open,
             picker_filter: String::new(),
             query_text: String::new(),
             at_bottom: true,
@@ -237,13 +239,13 @@ impl App {
         ui.horizontal(|ui| {
             for (kind, name) in KINDS {
                 let on = kinds.contains(kind);
-                let glyph = RichText::new(theme::kind_glyph(kind))
+                let glyph = RichText::new(theme::kind_icon(kind).glyph())
+                    .font(theme::icon_font(17.0))
                     .color(if on {
                         theme::kind_color(kind)
                     } else {
                         P.secondary
-                    })
-                    .size(15.0);
+                    });
                 let button = egui::Button::new(glyph)
                     .min_size(vec2(30.0, 24.0))
                     .fill(if on { P.control } else { P.raised });
@@ -255,6 +257,25 @@ impl App {
                 if ui.add(button).on_hover_text(tip).clicked() {
                     self.engine.toggle_kind(kind);
                 }
+            }
+            if ui
+                .add(
+                    egui::Button::new(
+                        RichText::new(theme::Icon::Question.glyph())
+                            .font(theme::icon_font(15.0))
+                            .color(P.secondary),
+                    )
+                    .min_size(vec2(26.0, 24.0))
+                    .fill(if self.legend_open {
+                        P.control_hover
+                    } else {
+                        P.raised
+                    }),
+                )
+                .on_hover_text("What the icons mean")
+                .clicked()
+            {
+                self.legend_open = !self.legend_open;
             }
             ui.add_space(8.0);
             let edit = ui.add(
@@ -433,6 +454,78 @@ impl App {
         });
     }
 
+    // ---- legend ----------------------------------------------------------------------------
+
+    /// Every icon with what it means, grouped by kind: the one legend the table needs.
+    fn legend(&mut self, ctx: &egui::Context) {
+        let mut open = self.legend_open;
+        let row_icon = |ui: &mut egui::Ui, glyph: char, color: Color32| {
+            ui.add_sized(
+                [22.0, 18.0],
+                egui::Label::new(
+                    RichText::new(glyph)
+                        .font(theme::icon_font(15.0))
+                        .color(color),
+                ),
+            );
+        };
+        egui::Window::new("What the icons mean")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_pos([24.0, 150.0])
+            .frame(bar(P.raised, 16, 12))
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(
+                        "The shape says what happened; the colour says which kind of event it is.",
+                    )
+                    .color(P.secondary),
+                );
+                ui.add_space(8.0);
+                for (kind, _) in KINDS {
+                    ui.horizontal(|ui| {
+                        row_icon(ui, theme::kind_icon(kind).glyph(), theme::kind_color(kind));
+                        ui.label(
+                            RichText::new(theme::kind_words(kind)).font(theme::bold_font(14.0)),
+                        );
+                    });
+                    for (_, op, icon, words) in theme::EVENTS.iter().filter(|e| e.0 == kind) {
+                        ui.horizontal(|ui| {
+                            ui.add_space(22.0);
+                            row_icon(ui, icon.icon.glyph(), theme::icon_color(kind, icon.dim));
+                            ui.allocate_ui_with_layout(
+                                vec2(100.0, 18.0),
+                                Layout::left_to_right(Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new(theme::op_words(*op))
+                                            .font(theme::mono_font()),
+                                    );
+                                },
+                            );
+                            ui.label(RichText::new(*words).color(P.secondary));
+                        });
+                    }
+                    ui.add_space(6.0);
+                }
+                ui.horizontal(|ui| {
+                    ui.add_space(22.0);
+                    row_icon(ui, theme::Icon::Dot.glyph(), P.secondary);
+                    ui.label(RichText::new("Any other operation").font(theme::mono_font()));
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(22.0);
+                    ui.add_sized(
+                        [22.0, 18.0],
+                        egui::Label::new(RichText::new(theme::FAIL_MARK).color(P.fail)),
+                    );
+                    ui.label("A failed operation: its status is in the Result column, in red.");
+                });
+            });
+        self.legend_open = open;
+    }
+
     // ---- process picker --------------------------------------------------------------------
 
     fn picker(&mut self, ctx: &egui::Context) {
@@ -604,6 +697,9 @@ impl eframe::App for App {
         }
         if self.picker_open {
             self.picker(ui.ctx());
+        }
+        if self.legend_open {
+            self.legend(ui.ctx());
         }
 
         // Motion: only the strip. The window never asks for frames from here: a clock thread steps
