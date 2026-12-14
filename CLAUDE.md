@@ -543,6 +543,29 @@ written to `docs/BENCHMARKS.md`, none claimed otherwise):*
 *Backlog after M7:* launch-and-trace (non-elevated), saved filter presets, open a saved JSONL in the GUI, a
 Kernel-Network column, an installer (winget/MSI).
 
+**M8 - Behavior alerts (planned 2026-12-14; start ONLY after M7 is complete; the owner wants to see the plan and STOP before any code).**
+Goal: flag behavior a normal program shouldn't do, in plain words. Suspicious does not mean malicious; the UI must say so
+(wording like "unusual", never "malware"). Only events we already capture are used; each rule maps to a MITRE ATT&CK id.
+*Detections:*
+- Persistence: SetValue in Run/RunOnce (HKCU/HKLM, incl. WOW6432Node) T1547.001; file created in a Startup folder T1547.001; Winlogon Shell/Userinit T1547.004; IFEO Debugger / SilentProcessExit T1546.012; new service key or ImagePath change T1543.003; file in System32\Tasks T1053.005; AppInit_DLLs T1546.010; HKCU CLSID InprocServer32 (COM hijack) T1546.015.
+- Credential access: a non-browser process reading browser credential/cookie stores (Chrome/Edge "Login Data", "Cookies", "Local State"; Firefox logins.json, key4.db) T1555.003; access to SAM/SECURITY/SYSTEM hive files T1003.002.
+- Masquerading / execution: a system binary name (svchost.exe, lsass.exe, ...) running outside System32 T1036.005; an .exe/.dll created in Temp/Downloads/AppData and then started or loaded within a short window T1204.
+- Defense evasion: writes (or ACCESS_DENIED attempts) to Windows Defender exclusion or policy keys T1562.001; a DLL loaded from a user-writable folder by a process in Program Files/System32 T1574.002.
+- Impact: ransomware-like rate (many writes/renames in user document folders, extension changes) within a short window T1486; mass deletes.
+- Suspicious process chains: Office apps or browsers spawning cmd/powershell/wscript/mshta T1059.
+- Self-protection: our own ETW session stopped or altered externally -> high-severity alert (the ETW-blinding attack, Black Hat EU 2021).
+*Design:*
+- Rules are data (TOML in a `rules/` folder, user-editable), evaluated in `tracer-engine` on normalized events, with small time windows/counters for rate rules. Sigma compatibility is backlog.
+- Severity (info/low/medium/high) is adjusted by the Authenticode signer of the acting process (WinVerifyTrust incl. catalog signatures, cached per image path): Microsoft or a trusted vendor lowers it, unsigned raises it. Per-user allowlist (process + rule).
+- An alert = rule id, ATT&CK id, severity, plain-language "what happened and why it matters", process + signer, links to the evidence events.
+- GUI: alert badge in the toolbar, an Alerts view, red markers on the thermal strip at alert times, evidence rows highlighted in the table, explanation in the details drawer. CLI: `--alerts` (alert JSONL lines with `"kind":"alert"`) and `--alerts-only`.
+- Performance: rule evaluation cost measured (us/event) and must not cause drops at the stress gate.
+*Testing rules (strict):*
+- NEVER modify Windows Defender or any security setting, and never read the owner's real browser profiles or credential files. Credential rules are tested with fake profile folders under %TEMP% (rule roots configurable for tests). Defender/SAM rules are tested with synthetic events only.
+- Live tests only with harmless actions under `HKCU\Software\SpyglassTest` or %TEMP% (e.g. a Run value named SpyglassTest, created and removed; a renamed copy of a harmless exe run from %TEMP% with an immediate exit). Clean everything up.
+- False-positive check: a 10-minute normal desktop session plus installing/updating a common app. Report every alert raised and tune the rules with the numbers.
+*Acceptance:* every rule has a synthetic-event test (positive and negative); live tests for the harmless Run-value and renamed-exe cases; 0 drops at the stress gate with rules on; the false-positive report; `/code-review` (touches the pipeline).
+
 **Post-MVP backlog (priority order):**
 1. **Registry key rundown** (top priority): name keys that were opened before the trace started, so opens
    relative to them stop being `unresolved`.
