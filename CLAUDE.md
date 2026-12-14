@@ -5,7 +5,7 @@
 
 ## 0. Current state (this repo copy is the only copy; read this first)
 
-M0-M6 are done and committed. M5.1 (memory bounds): **flat soak MET (60 min, 0.00 MB/min), 64 MB burst gate NOT met (88-96 MB against 82.5); ~100-150 MB outside the heap during a 2M events/s external burst is unexplained** (BENCHMARKS section 11). M6 (`spyglass --tui`, crates `tracer-view` + `tracer-tui`) is committed; the owner reviews it on a real console. M7 Step 0 (framework spike, `spikes/`, BENCHMARKS section 13) is DONE: **the owner chose egui (eframe, glow backend) on 2026-12-14**; the slint spike was deleted, `spikes/egui-spike` stays as a reference only; M7 is in progress: **S1 (view layer: compact store, off-lock filter rebuild) is done, numbers in BENCHMARKS section 15**; S2-S7 follow the plan agreed on 2026-12-14 (S2 `tracer-capture` crate, S3 GUI skeleton, S4 table hot path, S5 features, S6 measurements, S7 acceptance + `/code-review`); the owner stops the work after S1 to review the numbers. Where this file still describes the plan, section 7 marks
+M0-M6 are done and committed. M5.1 (memory bounds): **flat soak MET (60 min, 0.00 MB/min), 64 MB burst gate NOT met (88-96 MB against 82.5); ~100-150 MB outside the heap during a 2M events/s external burst is unexplained** (BENCHMARKS section 11). M6 (`spyglass --tui`, crates `tracer-view` + `tracer-tui`) is committed; the owner reviews it on a real console. M7 Step 0 (framework spike, `spikes/`, BENCHMARKS section 13) is DONE: **the owner chose egui (eframe, glow backend) on 2026-12-14**; the slint spike was deleted, `spikes/egui-spike` stays as a reference only; M7 is in progress: **S1 (view layer: compact store, off-lock filter rebuild) is done, numbers in BENCHMARKS section 15**; **S2 (`tracer-capture`, `spyglass --cleanup`) and S3 (GUI skeleton `spyglass-gui`: asInvoker, instant window, background start, repaint policy, `--synthetic/--preload/--bench-log`, BENCHMARKS section 17) are done**; S4-S7 follow the plan agreed on 2026-12-14 (S4 table hot path, S5 features, S6 measurements, S7 acceptance + `/code-review`); the owner stops the work after S1 to review the numbers. Where this file still describes the plan, section 7 marks
 what was finished and where reality differed. Evidence, numbers and raw observations are in
 `docs/ETW-NOTES.md` (the source of truth for anything about ETW behaviour on this machine).
 
@@ -194,7 +194,7 @@ spyglass/
 │   ├── tracer-cli/            # binary `spyglass` (main.rs, output.rs)
 │   ├── tracer-view/           # (M6, done) shared view layer, no drawing: event store, filters, aggregates, scroll/pause, styling data
 │   ├── tracer-tui/            # (M6, done) ratatui renderer over tracer-view (`spyglass --tui`)
-│   └── tracer-gui/            # (Milestone 7) desktop window, binary `spyglass-gui`; not created yet
+│   └── tracer-gui/            # (M7 S3, in progress) egui window, binary `spyglass-gui`: engine.rs (background capture/feed, repaint policy), app.rs, theme.rs, synth.rs, bench.rs
 └── .github/workflows/ci.yml   # windows-latest: fmt, clippy, test
 ```
 

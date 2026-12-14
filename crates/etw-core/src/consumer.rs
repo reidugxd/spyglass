@@ -219,6 +219,18 @@ pub(crate) struct Consumer {
     ctx: Option<*const Shared>,
 }
 
+// SAFETY: the only non-`Send` field is the `Arc::into_raw` pointer `ctx`. It is never dereferenced
+// through the `Consumer`: the callback thread (which gets it from ETW) reads `Shared` by shared
+// reference, and `shutdown` only turns it back into the `Arc<Shared>` it came from, after that
+// thread has been joined. `Shared` is `Send + Sync` (asserted below), so that last step may run on
+// any thread.
+unsafe impl Send for Consumer {}
+
+const _: () = {
+    const fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Shared>();
+};
+
 impl Consumer {
     /// Attaches to the (already started) session `logger_name` and starts the thread.
     pub(crate) fn open(logger_name: &str, shared: &Arc<Shared>) -> Result<Self> {

@@ -376,9 +376,13 @@ impl ViewState {
 
     /// Once a second: closes the events/s sample and refreshes the top lists.
     pub fn tick(&mut self) {
+        let before = self.rate.last();
         self.rate.tick();
         self.tick_lists();
-        self.bump();
+        // An idle second (0 events/s again) changes nothing a renderer shows: no repaint needed.
+        if self.rate.last() != before {
+            self.bump();
+        }
     }
 
     pub fn filter(&self) -> &ViewFilter {
@@ -953,6 +957,15 @@ mod tests {
         let h = s.generation_handle();
         s.tick();
         assert_eq!(h.load(Relaxed), s.generation());
+        s.tick(); // 1 -> 0 events/s: a visible change
+        let g = s.generation();
+        s.tick(); // 0 -> 0: nothing to repaint
+        s.tick();
+        assert_eq!(
+            s.generation(),
+            g,
+            "an idle tick does not bump the generation"
+        );
     }
 
     #[test]

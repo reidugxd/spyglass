@@ -33,6 +33,17 @@ cargo build --release
   Closing stdout (`| head`, `jq` exits) is a normal stop.
 - The ETW session (`Spyglass-Trace`) is always stopped on exit, Ctrl+C, console close and panic. `logman query -ets` shows nothing afterwards.
 
+## Desktop window (`spyglass-gui`, work in progress)
+
+```
+.\target\release\spyglass-gui.exe --synthetic 10000        # no admin needed: a synthetic feed of 10k events/s
+.\target\release\spyglass-gui.exe --preload 1000000        # fill the store with 1M synthetic events in the background
+.\target\release\spyglass-gui.exe                          # click "Start capture": asks for administrator rights (UAC), reopens elevated and captures
+.\target\release\spyglass-gui.exe -p notepad.exe -o file,reg --autostart   # (elevated shell) capture right away
+```
+
+The window opens at once and without admin rights; capture starts in the background. The event list is a first version (filters, the details panel and export come next).
+
 ## A killed spyglass leaves its session running
 
 A normal exit, Ctrl+C, closing the console and a panic all stop the ETW session `Spyglass-Trace`. A hard kill (Task Manager "End task", `taskkill /f`) skips every cleanup, so the session keeps running (and keeps costing a little CPU and memory) until the next start of spyglass, which recovers it automatically, or until you run:

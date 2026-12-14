@@ -13,6 +13,6 @@ pub mod store;
 pub mod style;
 
 pub use filter::{KindSet, ViewFilter};
-pub use sink::{Shared, ViewSink, edit_filter_async, lock, shared};
+pub use sink::{Notify, Shared, ViewSink, edit_filter_async, lock, shared};
 pub use state::{AggJob, FilterJob, Label, Row, RowData, Snapshot, ViewConfig, ViewState};
 pub use status::Status;

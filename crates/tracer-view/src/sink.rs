@@ -48,10 +48,14 @@ pub fn edit_filter_async(
 const BATCH_EVENTS: usize = 512;
 const BATCH_AGE: Duration = Duration::from_millis(25);
 
+/// Called after a batch of events was pushed (on the decode thread; keep it cheap).
+pub type Notify = Arc<dyn Fn() + Send + Sync>;
+
 pub struct ViewSink {
     shared: Shared,
     batch: Vec<Event>,
     since: Instant,
+    notify: Option<Notify>,
 }
 
 impl ViewSink {
@@ -60,12 +64,25 @@ impl ViewSink {
             shared,
             batch: Vec::with_capacity(BATCH_EVENTS),
             since: Instant::now(),
+            notify: None,
+        }
+    }
+
+    /// Like [`ViewSink::new`], and `notify` runs after every batch that reached the state, so a
+    /// renderer can repaint on new data instead of polling.
+    pub fn with_notify(shared: Shared, notify: Notify) -> Self {
+        ViewSink {
+            notify: Some(notify),
+            ..Self::new(shared)
         }
     }
 
     fn flush(&mut self) {
         if !self.batch.is_empty() {
             lock(&self.shared).push_batch(self.batch.drain(..));
+            if let Some(n) = &self.notify {
+                n();
+            }
         }
         self.since = Instant::now();
     }

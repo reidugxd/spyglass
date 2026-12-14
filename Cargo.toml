@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/etw-core", "crates/tracer-engine", "crates/tracer-capture", "crates/tracer-cli", "crates/tracer-view"]
+members = ["crates/etw-core", "crates/tracer-engine", "crates/tracer-capture", "crates/tracer-cli", "crates/tracer-view", "crates/tracer-gui"]
 
 [workspace.package]
 version = "0.1.0"
@@ -21,6 +21,8 @@ windows = { version = "0.101.0", features = [
     "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_System_Time",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 crossbeam-channel = "0.5.17"
 serde = { version = "1.0.230", features = ["derive"] }

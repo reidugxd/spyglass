@@ -1,0 +1,25 @@
+[package]
+name = "tracer-gui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Spyglass desktop window (egui): a thin renderer over tracer-view, capture through tracer-capture."
+build = "build.rs"
+
+[[bin]]
+name = "spyglass-gui"
+path = "src/main.rs"
+
+[dependencies]
+etw-core = { path = "../etw-core" }
+tracer-engine = { path = "../tracer-engine" }
+tracer-capture = { path = "../tracer-capture" }
+tracer-view = { path = "../tracer-view" }
+eframe = { version = "0.38.0", default-features = false, features = ["glow", "default_fonts"] }
+clap.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+
+[build-dependencies]
+embed-manifest = "1.5.1"

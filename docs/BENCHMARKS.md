@@ -476,3 +476,38 @@ Filter change on 1,000,000 stored events: time until the new index is visible (b
 | JSON to a file, same loop (section 14) | 67.6k / 65.2k | 2.17 / 2.23 | 40.9 / 42.1 MB | 21.3 / 21.0 MB | 0 / 0 | 0 / 0 |
 
 `decode us/event` is the worker's busy time per event and includes the sink call, so it already contains the push into the store. The event rate was lower in the view runs because the load generator (a PowerShell registry loop) ran slower, not because spyglass fell behind (0 drops, queue peak lower); the per-event cost is the same within noise. Peak RAM is higher by about 9 MB (the 32 MB store filling with packed events plus its strings).
+
+## 17. M7 S3: GUI skeleton (release; `bench\gui-bench.ps1`, summary `bench/results/2026-12-14/summary-gui.md`, commit of S3)
+
+`spyglass-gui` (egui 0.38, glow, `asInvoker` manifest, 6.8 MB). The window opens without admin rights; capture or the synthetic feed start on background threads. Machine: Ryzen 9 3900XT, Windows 11 build 26300, an NVIDIA GPU with the default driver, Defender running as usual. All numbers are from `--bench-log` lines (the log's own writer thread is negligible: one line per second).
+The list in the window is a PLACEHOLDER (one `ui.horizontal` of labels per visible row, strings built every frame): S4 replaces it with the cached, allocation-free table, so the frame times below are an upper bound for the final table, not a claim about it.
+
+**Start-up** (10 runs each, `--quit-after 3`; "since process" counts from the OS process creation time, so loader and runtime start-up are included; "first frame" = the end of the first `App::ui` call, i.e. the first frame handed to the renderer; the second frame begins about 60-70 ms later):
+
+| | first frame since process creation (median / max of 10) | since `main` (median) | first event since `main` (median) |
+|---|---|---|---|
+| window only | 273 ms / 289 ms (an earlier identical run: 252 / 284 ms) | 217 ms | n/a |
+| `--synthetic 10000` | 251 ms / 266 ms (earlier: 254 / 277 ms) | 204 ms | 11 ms |
+| real capture, `--autostart`, elevated (1 run) | 254 ms | - | **1,004 ms** (session ready 0.8 ms after the call, process snapshot done at 41.5 ms, then ETW's 1 s flush timer) |
+
+The first frame never waits for the session or the snapshot (the real-capture run shows the window at 254 ms and the capture ready at 43 ms after `main`, in parallel). Most of the 250 ms is window and GL context creation in eframe (the spike measured 245-256 ms from `main`); not tuned yet. The time to the first real event is ETW's, not ours (as in the CLI: BENCHMARKS section 1).
+
+**CPU, seconds 6-25 of a 25 s run, medians** (process CPU from `GetProcessTimes`, all threads; **its resolution is one 15.6 ms scheduler tick, so a one-second value moves in steps of 1.56 %**; frame CPU is eframe's own per-frame figure: `App::ui` plus rendering, excluding the vsync wait, first pass of each frame):
+
+| scenario | process CPU | frames/s | frame CPU p50 / worst-second p99 | working set |
+|---|---|---|---|---|
+| idle, window visible, nothing arriving | **0.00 %** | 0 | - | 66 MB |
+| idle, minimized | **0.00 %** | 0 | - | 65 MB |
+| view paused, 10k events/s still arriving (synthetic) | 3.12 % (4.68 % in an earlier run) | 1 | 0.31 / 0.52 ms | 92 MB |
+| 10k events/s, window visible | 14.06 % | 61 | 1.00 / 3.52 ms | 103 MB |
+| 10k events/s, minimized (feed + store, no frames) | 1.56 % | 0 | - | 88 MB |
+| 50k events/s, window visible | 21.87 % | 61 | 1.11 / 3.77 ms | 172 MB |
+| 50k events/s, minimized (feed + store, no frames) | 10.93 % | 0 | - | 150 MB |
+| real capture, ambient load of this machine | 4.68 % | 5 | 0.99 / 3.15 ms | 95 MB |
+
+- **Idle is 0.00 %**: with nothing arriving there are no frames at all (0 frames/s, 0 UI calls/s); the one-second ticker thread does not ask for a repaint when nothing visible changed.
+- **Frame cap**: 61 frames/s while streaming (data-driven frames are spaced 16.67 ms from the start of the previous frame); paused: 1 frame/s (the status bar counters).
+- **Frame time**: worst per-second p99 was **3.5 ms at 10k/s and 3.8 ms at 50k/s** (target: p99 under 8 ms at 10k/s), with the placeholder list. The per-frame figure does not include GPU time or the vsync wait.
+- The minimized rows isolate the synthetic generator plus the push into the store, which is most of the CPU at 50k/s (the generator builds `String`s per event; the real capture's decode cost is in BENCHMARKS sections 14 and 16). So the window's own cost at 50k/s is roughly 11 % of a core.
+- **Working set** here includes the GL driver and egui (about 65 MB with an empty store) plus the store (at 50k events/s for 25 s: about 1.25M events in 172 MB with this generator). Idle and 1M-event RAM targets are set in S6, not here.
+- NOT measured yet: p99 of the wall-clock frame interval (only the CPU part of a frame), filtering and scrolling at 1M events in the window, the elevated relaunch (it needs an interactive UAC answer), RAM with 1M events (S6).

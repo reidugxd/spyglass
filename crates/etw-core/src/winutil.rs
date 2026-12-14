@@ -152,6 +152,58 @@ pub fn memory_info() -> Option<MemInfo> {
     })
 }
 
+/// When this process was created and how much CPU it has used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessTimes {
+    /// Creation time as FILETIME ticks (100 ns since 1601, UTC).
+    pub created: i64,
+    /// Kernel + user CPU time in 100 ns units.
+    pub cpu_100ns: u64,
+}
+
+impl ProcessTimes {
+    /// CPU seconds used so far.
+    pub fn cpu_seconds(&self) -> f64 {
+        self.cpu_100ns as f64 / 1e7
+    }
+
+    /// Wall-clock time since the process was created (the whole startup, loader included).
+    pub fn age(&self) -> std::time::Duration {
+        const UNIX_EPOCH_FILETIME: i64 = 116_444_736_000_000_000;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| (d.as_nanos() / 100) as i64)
+            + UNIX_EPOCH_FILETIME;
+        std::time::Duration::from_nanos(((now - self.created).max(0) as u64).saturating_mul(100))
+    }
+}
+
+/// Creation time and CPU time of this process.
+pub fn process_times() -> Option<ProcessTimes> {
+    let (mut created, mut exited, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    // SAFETY: GetCurrentProcess is a pseudo-handle; the four out-pointers are valid for the call.
+    unsafe {
+        GetProcessTimes(
+            GetCurrentProcess(),
+            &mut created,
+            &mut exited,
+            &mut kernel,
+            &mut user,
+        )
+    }
+    .ok()?;
+    let ticks = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
+    Some(ProcessTimes {
+        created: ticks(created) as i64,
+        cpu_100ns: ticks(kernel) + ticks(user),
+    })
+}
+
 /// The default process heap (the one Rust's system allocator uses on Windows), in bytes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HeapInfo {

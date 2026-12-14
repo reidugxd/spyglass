@@ -1,0 +1,165 @@
+//! `spyglass-gui`: the desktop window (M7). Opens instantly without admin rights; capture starts in
+//! the background, through an elevated relaunch if needed. See docs/BENCHMARKS.md for the numbers.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod app;
+mod bench;
+mod engine;
+mod synth;
+mod theme;
+
+use clap::Parser;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+use tracer_capture::{CaptureConfig, OpKind};
+use tracer_engine::filter::{PathFilter, ProcFilter};
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "spyglass-gui",
+    version,
+    about = "Spyglass desktop window: live file, registry, process and DLL activity (driverless ETW)"
+)]
+struct Args {
+    /// Only these processes (name or PID); repeatable.
+    #[arg(short = 'p', long = "proc", value_name = "NAME|PID")]
+    procs: Vec<String>,
+
+    /// Also the descendants of the selected processes.
+    #[arg(long)]
+    children: bool,
+
+    /// What to capture: proc,image,file,reg (default all).
+    #[arg(short = 'o', long, value_delimiter = ',', value_name = "LIST")]
+    ops: Vec<String>,
+
+    /// Only events whose path contains this text.
+    #[arg(long, value_name = "SUBSTR")]
+    path: Option<String>,
+
+    /// Start capturing right away (what the elevated relaunch passes).
+    #[arg(long)]
+    autostart: bool,
+
+    /// Feed the window with N synthetic events per second instead of capturing (needs no admin).
+    #[arg(long, value_name = "EPS")]
+    synthetic: Option<u64>,
+
+    /// Fill the store with N synthetic events in the background at startup (needs no admin).
+    #[arg(long, value_name = "N")]
+    preload: Option<usize>,
+
+    /// Event store budget in MB (default 150).
+    #[arg(long, hide = true, value_name = "MB", default_value_t = 150)]
+    store_mb: usize,
+
+    /// Measurement aid: write milestones and per-second CPU/frame times as JSON lines to FILE.
+    #[arg(long, hide = true, value_name = "FILE")]
+    bench_log: Option<PathBuf>,
+
+    /// Measurement aid: close the window after this many seconds.
+    #[arg(long, hide = true, value_name = "SECS")]
+    quit_after: Option<u64>,
+
+    /// Measurement aid: start with the view paused (capture and feed go on, the view is frozen).
+    #[arg(long, hide = true)]
+    paused: bool,
+
+    /// Measurement aid: start minimized.
+    #[arg(long, hide = true)]
+    minimized: bool,
+}
+
+fn op_kinds(list: &[String]) -> Vec<OpKind> {
+    if list.is_empty() {
+        return CaptureConfig::default().ops;
+    }
+    list.iter()
+        .filter_map(|s| match s.trim().to_ascii_lowercase().as_str() {
+            "proc" | "process" => Some(OpKind::Proc),
+            "image" => Some(OpKind::Image),
+            "file" => Some(OpKind::File),
+            "reg" | "registry" => Some(OpKind::Reg),
+            _ => None,
+        })
+        .collect()
+}
+
+fn main() -> eframe::Result {
+    let t0 = Instant::now();
+    let args = Args::parse();
+    tracer_capture::install_panic_hook();
+
+    let bench = args
+        .bench_log
+        .as_deref()
+        .and_then(|p| match bench::Bench::create(p, t0) {
+            Ok(b) => Some(b),
+            Err(e) => {
+                eprintln!(
+                    "spyglass-gui: cannot create the bench log {}: {e}",
+                    p.display()
+                );
+                None
+            }
+        });
+    if let Some(b) = &bench {
+        b.milestone("main", "");
+        b.spawn_sampler();
+    }
+
+    let capture = CaptureConfig {
+        ops: op_kinds(&args.ops),
+        procs: ProcFilter::new(&args.procs),
+        children: args.children,
+        path: PathFilter::new(args.path.as_deref()),
+        ..CaptureConfig::default()
+    };
+    let engine = engine::Engine::new(
+        engine::Settings {
+            store_bytes: args.store_mb.saturating_mul(1024 * 1024),
+            capture,
+        },
+        bench,
+    );
+    // Everything slow starts on background threads, in parallel with the window being created.
+    engine.spawn_ticker();
+    if args.paused {
+        tracer_view::lock(&engine.shared).pause();
+        engine.repaint.set_paused(true);
+    }
+    if args.synthetic.is_some() || args.preload.is_some() {
+        engine.start_synthetic(args.preload.unwrap_or(0), args.synthetic.unwrap_or(0));
+    } else if args.autostart {
+        engine.start_capture();
+    }
+
+    let minimized = args.minimized;
+    let quit_after = args.quit_after.map(Duration::from_secs);
+    let viewport = eframe::egui::ViewportBuilder::default()
+        .with_title("Spyglass")
+        .with_inner_size([1280.0, 760.0])
+        .with_min_inner_size([720.0, 360.0]);
+    let options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
+    let app_engine = engine.clone();
+    eframe::run_native(
+        "Spyglass",
+        options,
+        Box::new(move |cc| {
+            theme::apply(&cc.egui_ctx);
+            app_engine.repaint.set_ctx(cc.egui_ctx.clone());
+            if let Some(q) = quit_after {
+                // One scheduled frame so an otherwise idle window can close itself.
+                cc.egui_ctx.request_repaint_after(q);
+            }
+            Ok(Box::new(app::App::new(
+                app_engine, t0, quit_after, minimized,
+            )))
+        }),
+    )?;
+    engine.shutdown();
+    Ok(())
+}
