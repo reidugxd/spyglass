@@ -420,3 +420,16 @@ What the table does NOT show: the comparison of memory is for the table alone (t
 accessibility, text selection/copy, IME and high-DPI behaviour were not tested; egui's scroll mode and slint's live mode ran at different frame rates (so CPU is comparable only in live mode between 30 fps and 60 fps, which favours egui);
 no screen recording was made. Development effort (immediate-mode Rust against a declarative `.slint` file plus a custom `Model`) is a judgment, not a measurement: both prototypes took about the same effort here, egui needed an API
 adaptation to 0.38 (`App::ui`), slint needed none. **No pick is made here, as instructed: the choice is the owner's.**
+
+## 14. Owner decisions of 2026-12-14: 32 MB queue default (stress gate re-run) and known limitation
+
+- **Default queue budget lowered from 64 MB to 32 MB** (`--channel-capacity <MB>` still raises it, up to 4096). Only the registry stress gate was re-run, as instructed
+  (`bench.ps1 -Sections stress`, release, commit `14afc3e` plus this change, summary `bench/results/2026-12-14/summary-stress.md`):
+  all four runs **0 channel drops, 0 ETW lost**; peak queue 11 / 9 MB (`-o reg -p __none__`) and 21.3 / 21.0 MB (`-o reg`, prints everything), i.e. below 32 MB;
+  peak RAM 31-42 MB at 65-70k events/s. Not re-run: the fill gate (its 82.5 MB gate was set for 64 MB and is retired with it; a 32 MB fill would peak about 32 MB lower,
+  which is an expectation, NOT a measurement) and the soak.
+- **Known limitation (no longer investigated):** during an external burst of about 2M events/s (soak of 2026-12-14, BackgroundDownload.exe) the working set peaked at 198.7 MB;
+  about 100-150 MB of private memory was outside the process heap, the queue and the ETW buffers, and it was gone within about 5 s. Its owner was never identified.
+  The `--mem-log` memory breakdown (`etw_buffers`, `vm`) stays so a future occurrence can be attributed. Treat bursts of that size as able to use roughly 100-200 MB.
+- **Local time:** pretty mode and the TUI show local time of day (Windows time-zone API, daylight saving included); JSON `ts` and everything else stay UTC.
+- **GUI framework:** egui (eframe, glow backend). The slint spike was deleted; `spikes/egui-spike` is kept as a reference only.

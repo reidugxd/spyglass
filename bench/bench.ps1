@@ -327,7 +327,7 @@ if($Sections -contains 'burstfile'){
 # with the hidden `--debug-stall 30` while real ETW events pile up; it is then released and drains. Gate:
 # peak working set <= fixed 10.1 MB (-d 0) + budget + overhead F 8.4 MB (BENCHMARKS 10.6); drops counted.
 if($Sections -contains 'fill'){
-  M "## Budget fill (burstgen 8 threads 40 s, decode stalled for the first 30 s, default 64 MB budget, all ops, JSON to a file; spyglass runs 66 s)"
+  M "## Budget fill (burstgen 8 threads 40 s, decode stalled for the first 30 s, default budget (32 MB since 2026-12-14; the 82.5 gate below was set for 64 MB), all ops, JSON to a file; spyglass runs 66 s)"
   $trace = Join-Path $scratch 'trace.jsonl'
   Push-Location $repo
   & $cargo build --release --example burstgen -p tracer-cli 2>&1 | Out-Null

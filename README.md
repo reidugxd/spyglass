@@ -77,7 +77,7 @@ of what a program touches. Numbers for Spyglass are in `docs/BENCHMARKS.md` (one
   events show `unresolved: true` with the raw object, never a guessed path. A rundown that would fix this is the top item of the post-MVP backlog.
 - **No registry value data** on the Windows build this was developed on (also not at verbose level); a hidden `--reg-data` exists for builds
   that supply it and prints a warning here.
-- **Bursts beyond the queue budget** (64 MB of copied events in flight) are dropped and counted (`--stats`), never silently. In the measured
+- **Bursts beyond the queue budget** (32 MB of copied events in flight by default; hidden `--channel-capacity <MB>` raises it) are dropped and counted (`--stats`), never silently. In the measured
   workloads no event was dropped (see BENCHMARKS.md).
 - **Windows build specific.** The decoder follows the provider manifests of this machine (Windows 11 build 26300); other builds can differ.
 - **Scope.** At most 64 concurrent ETW sessions on Windows; no network provider, no stacks yet.

@@ -29,7 +29,7 @@ use tracer_view::{Status, ViewConfig, ViewSink, ViewState, shared};
 
 const SESSION_NAME: &str = "Spyglass-Trace";
 /// Default queue budget in MB (see `etw_core::queue`).
-const DEFAULT_QUEUE_MB: usize = 64;
+const DEFAULT_QUEUE_MB: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum OpKind {

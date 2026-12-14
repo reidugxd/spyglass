@@ -16,8 +16,8 @@ use std::time::Duration;
 
 pub use crossbeam_channel::RecvTimeoutError;
 
-/// Default budget: 64 MB of copied events in flight (about 200k typical events).
-pub const DEFAULT_BUDGET_BYTES: usize = 64 * 1024 * 1024;
+/// Default budget: 32 MB of copied events in flight (about 100k typical events; `--channel-capacity <MB>` raises it).
+pub const DEFAULT_BUDGET_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug)]
 struct Budget {

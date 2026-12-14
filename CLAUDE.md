@@ -41,7 +41,7 @@ Reality that differs from, or adds to, the original plan:
 - **TDH needs a retry loop** on `ERROR_INSUFFICIENT_BUFFER` (the size can change between the two calls); the
   schema cache stores a failure only for a definitive `ERROR_NOT_FOUND`.
 - **Queue (M4): byte-budget, not a bounded channel.** ETW delivers events in bursts (the queue peaks at 100-140k events at
-  55-65k events/s). `etw_core::queue` is an unbounded channel plus a 64 MB in-flight byte budget (hidden
+  55-65k events/s). `etw_core::queue` is an unbounded channel plus an in-flight byte budget (64 MB until 2026-12-14, **32 MB default since**; hidden
   `--channel-capacity <MB>`); stress runs show 0 drops at 35-44 MB peak RAM. Decode speed was never the problem (2-4 us/event
   release, 10-20 % busy), so there is no parallel or hand-rolled decoding. Numbers: `docs/ETW-NOTES.md` ("M4").
 - **The process filter runs BEFORE TDH decoding** (known, unselected PIDs are skipped; Kernel-Process events and unknown PIDs
@@ -74,6 +74,7 @@ Reality that differs from, or adds to, the original plan:
 - **M6 (TUI):** `tracer-view` (no drawing; shared with M7): byte-budgeted `EventStore`, `ViewFilter` (query terms `p:` `path:` `k:` `op:` `!fail`), `Aggregates`, pause/scroll in `ViewState`, `Snapshot`, `ViewSink` (batches
   decode-thread events into a `Mutex<ViewState>`), styling as data. `tracer-tui`: ratatui 0.30 renderer, `theme.rs` holds every visual constant, `input.rs` key handling (tested), `ui.rs` drawing (tested on a `TestBackend`).
   `--tui` conflicts with `--json/--raw/--output` and needs a TTY. View layer: 4M events/s push, snapshot 5 us, filter rebuild 6.5 ms per 160k events. Not tested by Claude: a real console (no TTY available to the agent).
+- **Owner decisions 2026-12-14:** TUI kept as is; times are LOCAL in pretty mode and the TUI (JSON `ts` stays UTC); GUI = egui (eframe, glow); default queue budget 32 MB (stress gate re-run: 0 drops, peak queue 9-21 MB, BENCHMARKS section 14); the 100-150 MB non-heap burst memory is a KNOWN LIMITATION, no longer chased (`--mem-log` stays).
 - **M5.1 overnight (2026-12-14):** hidden `--debug-stall <SECS>` holds the decode thread so the 64 MB queue really fills; `bench.ps1 -Sections fill`; `bench\overnight.ps1`; `--mem-log` now has `etw_buffers` and `vm` (VirtualQuery + all heaps).
 - **Bench tooling:** `bench/bench.ps1` (elevated; sections cold, stress, burst, rest, build, soak) writes only scrubbed summaries to
   `bench/results/<date>/`; raw JSONL traces live in `%TEMP%\spyglass-bench`, are deleted after extraction and must NEVER be committed
