@@ -2,12 +2,12 @@
 //! newest events (S4 replaces it with the cached, allocation-free table), status bar.
 
 use crate::engine::{Engine, Phase};
+use crate::table::Table;
 use crate::theme;
 use eframe::egui::{self, RichText};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tracer_view::style::{kind_label, kind_tint, time_of_day};
-use tracer_view::{RowData, lock};
+use tracer_view::lock;
 
 pub struct App {
     engine: Arc<Engine>,
@@ -15,7 +15,7 @@ pub struct App {
     quit_after: Option<Duration>,
     frames: u64,
     minimize_first: bool,
-    rows: Vec<RowData>,
+    table: Table,
 }
 
 impl App {
@@ -31,7 +31,7 @@ impl App {
             quit_after,
             frames: 0,
             minimize_first,
-            rows: Vec::with_capacity(128),
+            table: Table::new(),
         }
     }
 
@@ -141,54 +141,6 @@ impl App {
             ui.label(RichText::new(format!("RAM {ram:.0} MB")).color(theme::DIM));
         });
     }
-
-    fn list(&mut self, ui: &mut egui::Ui) {
-        let total = lock(&self.engine.shared).visible_len();
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .stick_to_bottom(true)
-            .show_rows(ui, theme::ROW_HEIGHT, total, |ui, range| {
-                lock(&self.engine.shared).fill_rows(range.start, range.len(), &mut self.rows);
-                for r in &self.rows {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 10.0;
-                        ui.label(
-                            RichText::new(time_of_day(r.ts))
-                                .monospace()
-                                .color(theme::DIM),
-                        );
-                        ui.label(
-                            RichText::new(format!(
-                                "{} ({})",
-                                r.process.as_deref().unwrap_or("?"),
-                                r.pid
-                            ))
-                            .monospace(),
-                        );
-                        ui.label(
-                            RichText::new(kind_label(r.kind))
-                                .monospace()
-                                .color(theme::tint(kind_tint(r.kind))),
-                        );
-                        ui.label(RichText::new(r.op.as_str()).monospace());
-                        let mut path = RichText::new(r.path.as_deref().unwrap_or("(unresolved)"))
-                            .monospace()
-                            .color(theme::path_color(r.severity));
-                        if r.unresolved {
-                            path = path.italics();
-                        }
-                        ui.label(path);
-                        if !r.result.is_empty() {
-                            ui.label(
-                                RichText::new(r.result.as_str())
-                                    .monospace()
-                                    .color(theme::FAIL),
-                            );
-                        }
-                    });
-                }
-            });
-    }
 }
 
 impl eframe::App for App {
@@ -230,7 +182,8 @@ impl eframe::App for App {
         }
         egui::Panel::top("bar").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
-        egui::CentralPanel::default().show(ui, |ui| self.list(ui));
+        let shared = Arc::clone(&self.engine.shared);
+        egui::CentralPanel::default().show(ui, |ui| self.table.show(ui, &shared));
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

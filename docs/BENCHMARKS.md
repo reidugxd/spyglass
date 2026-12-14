@@ -511,3 +511,26 @@ The first frame never waits for the session or the snapshot (the real-capture ru
 - The minimized rows isolate the synthetic generator plus the push into the store, which is most of the CPU at 50k/s (the generator builds `String`s per event; the real capture's decode cost is in BENCHMARKS sections 14 and 16). So the window's own cost at 50k/s is roughly 11 % of a core.
 - **Working set** here includes the GL driver and egui (about 65 MB with an empty store) plus the store (at 50k events/s for 25 s: about 1.25M events in 172 MB with this generator). Idle and 1M-event RAM targets are set in S6, not here.
 - NOT measured yet: p99 of the wall-clock frame interval (only the CPU part of a frame), filtering and scrolling at 1M events in the window, the elevated relaunch (it needs an interactive UAC answer), RAM with 1M events (S6).
+
+## 18. M7 S4: the cached, allocation-free table (release; `bench\gui-bench.ps1`, `bench/results/2026-12-14/summary-gui.md`)
+
+**What changed:** the placeholder list of section 17 is replaced by a custom-painted virtualized table (`crates/tracer-gui/src/table.rs`): per frame only the visible rows are read (`ViewState::fill_rows`) and looked up in a direct-mapped cache of formatted cells; a row is formatted once, when it first becomes visible, into per-cell `String` buffers reserved at layout time; the text layout of each cell is created at that moment and reused by later frames.
+
+**Allocation gate (a test, `cargo test -p tracer-gui`, counting global allocator, current thread only):** after warm-up, in OUR path
+- row access (`fill_rows` at five different positions): **0 allocations**;
+- cache hits (the same 64 rows again): **0 allocations**;
+- formatting 64 never-seen rows (time, `name (pid)` with the name ellipsized, kind, op, a 90-character path ellipsized to the column, the failure label): **0 allocations**;
+- a layout change (window resized) reserves the new buffers once, after which formatting is again 0.
+
+**egui's own allocations (information, not a gate; same test with `-- --nocapture`, headless 1280x720 frame):** **37 allocations per frame** with every visible row cached; a frame in which one new row had to be laid out cost **154**, i.e. about **117 per new row** (egui lays out six cells and takes the text by value). When events arrive faster than the screen scrolls, every frame shows new rows, so that cost is paid for each visible new row.
+
+**Frame CPU, whole run after a 5 s warm-up** (eframe's per-frame figure: `App::ui` + rendering, not the vsync wait; synthetic feed, 40 s runs, **a TeamViewer session was active during all of these runs: `TeamViewer_Desktop.exe` present**, so they are provisional; the final numbers must be taken with no remote session, see the S6 plan):
+
+| | process CPU | frames/s | frame CPU p50 | p99 | p99.9 | max |
+|---|---|---|---|---|---|---|
+| 10k events/s | 14.1 % | 60 | 0.97 ms | **2.13 ms** | 2.80 ms | 3.17 ms |
+| 50k events/s | 21.9 % | 61 | 1.05 ms | **2.51 ms** | 4.37 ms | 19.68 ms (one frame in 40 s) |
+
+Target: p99 under 8 ms at 10k events/s: **met (2.13 ms)**; "smooth at 50k": p99 2.5 ms, one outlier frame of 19.7 ms in the 40 s run (not investigated). Idle and paused CPU are unchanged from section 17 (0.00 % idle, 3.12 % paused with a 10k/s feed arriving, which is the generator). Honest comparison with the placeholder: the median frame cost is the same (about 1 ms) because egui already caches its own text layouts, so the table's gain here is the allocation discipline and a bounded per-frame cost, not a lower median; it should matter more on a larger window. The statistic changed too (section 17 reported the worst single second's p99, this section the whole run), so the two p99 figures are not comparable.
+
+**Caveat for section 17:** a TeamViewer session was also active during the S3 runs (found when checking: `TeamViewer_Desktop.exe` has been running since 08:16 on 2026-12-14), so those figures are provisional too. `gui-bench.ps1` now records, for every scenario, whether a remote-desktop session (TeamViewer_Desktop, AnyDesk, RDP) was active before and after the run.

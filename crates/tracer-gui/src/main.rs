@@ -6,6 +6,7 @@ mod app;
 mod bench;
 mod engine;
 mod synth;
+mod table;
 mod theme;
 
 use clap::Parser;

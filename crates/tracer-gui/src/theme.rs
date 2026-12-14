@@ -14,6 +14,12 @@ pub const FAIL: Color32 = Color32::from_rgb(224, 108, 117);
 pub const WARN: Color32 = Color32::from_rgb(229, 192, 123);
 pub const OK: Color32 = Color32::from_rgb(152, 195, 121);
 pub const ROW_HEIGHT: f32 = 18.0;
+/// Space left of the first column and right of the last.
+pub const CELL_PAD: f32 = 8.0;
+
+pub fn mono_font() -> FontId {
+    FontId::monospace(12.5)
+}
 
 pub fn tint(t: Tint) -> Color32 {
     match t {
@@ -48,8 +54,7 @@ pub fn apply(ctx: &Context) {
     ctx.global_style_mut(|s| {
         s.text_styles
             .insert(TextStyle::Body, FontId::proportional(13.5));
-        s.text_styles
-            .insert(TextStyle::Monospace, FontId::monospace(12.5));
+        s.text_styles.insert(TextStyle::Monospace, mono_font());
         s.spacing.item_spacing.y = 2.0;
     });
 }

@@ -71,16 +71,25 @@ pub fn local_offset_ticks(filetime: i64) -> i64 {
 
 /// `HH:MM:SS.mmm` in the local time zone (for pretty mode and the TUI; JSON stays UTC).
 pub fn filetime_to_local_hms(filetime: i64) -> String {
+    let mut s = String::with_capacity(12);
+    filetime_to_local_hms_into(&mut s, filetime);
+    s
+}
+
+/// [`filetime_to_local_hms`] appended to `out` (no allocation if `out` has room for 12 bytes).
+pub fn filetime_to_local_hms_into(out: &mut String, filetime: i64) {
+    use std::fmt::Write;
     let shifted = filetime.saturating_add(local_offset_ticks(filetime));
     let secs = shifted.div_euclid(TICKS_PER_SEC);
     let ms = shifted.rem_euclid(TICKS_PER_SEC) / 10_000;
     let sod = secs.rem_euclid(86_400);
-    format!(
+    let _ = write!(
+        out,
         "{:02}:{:02}:{:02}.{ms:03}",
         sod / 3600,
         (sod % 3600) / 60,
         sod % 60
-    )
+    );
 }
 
 #[cfg(test)]

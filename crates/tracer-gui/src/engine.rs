@@ -366,7 +366,7 @@ impl Engine {
         let first = !self.stop_feed.swap(true, Relaxed);
         self.stop_capture(true);
         if first && let Some(b) = &self.bench {
-            b.milestone("exit", "");
+            b.finish();
         }
     }
 }

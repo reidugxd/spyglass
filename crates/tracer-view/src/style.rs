@@ -101,6 +101,35 @@ pub fn ellipsize_middle(s: &str, max: usize) -> String {
     out
 }
 
+/// [`ellipsize_middle`] appended to `out` without any temporary allocation (`max` is in characters).
+pub fn ellipsize_middle_into(out: &mut String, s: &str, max: usize) {
+    if max == 0 {
+        return;
+    }
+    let n = s.chars().count();
+    if n <= max {
+        out.push_str(s);
+        return;
+    }
+    if max == 1 {
+        out.push('…');
+        return;
+    }
+    let keep = max - 1;
+    let tail = keep / 2;
+    let head = keep - tail;
+    let head_end = s.char_indices().nth(head).map_or(s.len(), |(i, _)| i);
+    let tail_start = s.char_indices().nth(n - tail).map_or(s.len(), |(i, _)| i);
+    out.push_str(&s[..head_end]);
+    out.push('…');
+    out.push_str(&s[tail_start..]);
+}
+
+/// [`time_of_day`] appended to `out` (no allocation if `out` has room for 12 bytes).
+pub fn time_of_day_into(out: &mut String, filetime: i64) {
+    etw_core::time::filetime_to_local_hms_into(out, filetime);
+}
+
 /// `HH:MM:SS.mmm` in the local time zone (the JSON `ts` stays UTC) from FILETIME ticks.
 pub fn time_of_day(filetime: i64) -> String {
     etw_core::time::filetime_to_local_hms(filetime)
@@ -162,6 +191,28 @@ pub(crate) mod tests {
             Some("0xc0000034")
         )));
         assert!(!is_ok_open_key(&ev(Kind::File, Op::Open, "C:\\a", None)));
+    }
+
+    #[test]
+    fn the_appending_ellipsis_equals_the_allocating_one() {
+        for s in [
+            "",
+            "abc",
+            "abcdefghij",
+            "C:\\Windows\\System32\\drivers\\etc\\hosts",
+            "äöü€𝄞𝄞𝄞x",
+        ] {
+            for max in 0..16 {
+                let mut a = String::from(">");
+                ellipsize_middle_into(&mut a, s, max);
+                let expected = if max == 0 {
+                    String::new()
+                } else {
+                    ellipsize_middle(s, max)
+                };
+                assert_eq!(&a[1..], expected, "{s:?} max {max}");
+            }
+        }
     }
 
     #[test]

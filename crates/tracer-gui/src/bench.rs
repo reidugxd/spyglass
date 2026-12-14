@@ -15,6 +15,8 @@ pub struct Bench {
     frames: AtomicU64,
     ui_calls: AtomicU64,
     frame_cpu_ms: Mutex<Vec<f32>>,
+    /// Every frame time after the 5 s warm-up, for whole-run percentiles.
+    all_frame_cpu_ms: Mutex<Vec<f32>>,
     events_seen: AtomicU64,
 }
 
@@ -30,6 +32,7 @@ impl Bench {
             frames: AtomicU64::new(0),
             ui_calls: AtomicU64::new(0),
             frame_cpu_ms: Mutex::new(Vec::with_capacity(1 << 16)),
+            all_frame_cpu_ms: Mutex::new(Vec::with_capacity(1 << 20)),
             events_seen: AtomicU64::new(0),
         }))
     }
@@ -63,6 +66,40 @@ impl Bench {
         {
             v.push(s * 1000.0);
         }
+        if let Some(s) = prev_cpu_seconds
+            && self.t0.elapsed() > Duration::from_secs(5)
+            && let Ok(mut v) = self.all_frame_cpu_ms.lock()
+            && v.len() < v.capacity()
+        {
+            v.push(s * 1000.0);
+        }
+    }
+
+    /// The last lines of a run: percentiles of every frame after the first 5 seconds, then `exit`.
+    pub fn finish(&self) {
+        let mut v = self
+            .all_frame_cpu_ms
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        v.sort_by(f32::total_cmp);
+        let q = |p: f64| {
+            v.get(((v.len() as f64 * p) as usize).min(v.len().saturating_sub(1)))
+                .copied()
+                .unwrap_or(0.0)
+        };
+        self.milestone(
+            "frames_summary",
+            &format!(
+                "\"frames\":{},\"frame_cpu_ms_p50\":{:.2},\"frame_cpu_ms_p99\":{:.2},\"frame_cpu_ms_p999\":{:.2},\"frame_cpu_ms_max\":{:.2}",
+                v.len(),
+                q(0.50),
+                q(0.99),
+                q(0.999),
+                q(1.0)
+            ),
+        );
+        self.milestone("exit", "");
     }
 
     pub fn events(&self, n: u64) {
