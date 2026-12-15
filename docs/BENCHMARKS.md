@@ -685,3 +685,18 @@ CPU: 10k/s 10.89 % (feed thread alone 3.11 %), 50k/s 17.05 % (feed alone 9.30 %)
 - **Regression M0-M6:** `cargo test --workspace` 374 passed (3 runs of the suite over the S6/S7 steps, 0 failed); ignored admin tests passed: `live_admin` 4, `live_files` 3, `live_registry` 3, `tracer-capture` 2 (stale cleanup, live selection change); `spyglass --debug-panic` exits 101 and leaves no session.
 - **Export:** the GUI export writes the same serde `Event` as the CLI (`serde_json::to_writer` of `to_event()`, the packed form is lossless, tested) after a header line `{"schema_version":1,...}`; unit test `export_writes_the_header_and_the_view_or_everything`. The Save dialog itself needs a person (not clicked by the agent).
 - Not verified by the agent (needs a person): UAC relaunch click-through, Save dialog, hover tooltips, the narrow "More filters" layout, 50k events/s scrolling feel on a real real-time capture (the synthetic 50k feed measured p99 1.41 ms).
+
+## 26. M7.1 usability (2026-12-16, release build of the M7.1 commit, NO remote-desktop session during the runs: `Remote-Session` in `bench\gui-bench.ps1` said "none"; TeamViewer.exe/TeamViewer_Service.exe were running idle in the tray, no session open)
+
+What changed on the hot paths: the toolbars measure their items every frame (an invisible sizing pass, `responsive.rs`), the table formats plain words and has a context menu, highlight and bookmark painting, a filter-rule check per stored event. Method: `bench\gui-bench.ps1 -Sections idle` for idle; the streaming rows were run by hand (`spyglass-gui.exe --synthetic <rate> --bench-log F --quit-after 20`, frames summary and `sec` lines of the log) because the script's feed rows reported 0 frames in this session (a script/window artefact, not investigated).
+
+| scenario | result |
+|---|---|
+| idle, window visible, no feed | 0.00 % CPU, 0 frames/s, 68 MB working set |
+| idle, minimized | 0.00 % CPU |
+| 10k events/s synthetic | 831 frames in 20 s, frame CPU p50 0.90 / p99 1.71 / max 3.85 ms |
+| 50k events/s synthetic | 822 frames in 20 s, frame CPU p50 0.90 / p99 1.70 / max 4.99 ms |
+
+Against section 24 (p99 1.11 ms at 10k/s, 1.41 ms at 50k/s) the frame p99 is about 0.3-0.6 ms higher; still far under the 8 ms target. Probable cause: the per-frame measuring pass of the toolbars (caching the measured widths would remove it; not done). Idle is unchanged at 0.00 %. The table hot path still allocates nothing once warm (the existing allocation test passes). The `--synthetic` process CPU (10-25 % of a core in the `sec` lines) includes the feed generator thread and was not compared with section 24 (different method); do not read it as a regression or an improvement.
+
+Rule filtering cost was NOT measured on 1M events (the 50 ms filter-rebuild target applies to a rule change too); rules are checked per event without the string memo the query terms use. Open item.

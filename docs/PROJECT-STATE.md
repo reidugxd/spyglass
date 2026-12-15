@@ -81,3 +81,9 @@ Reality that differs from, or adds to, the original plan:
   `Start-Process -Verb RunAs` from an agent needs the UAC prompt answered: a launch that blocks for minutes did NOT start anything.
 - **PowerShell corrupts non-ASCII when piping, in 5.1 AND in 7** (the console code page decodes spyglass' UTF-8); see README for the
   exact settings. Pretty mode on a live console was not tested by Claude (the owner reviews it).
+
+## M7.1 usability (2026-12-16) - what exists and what did not get done
+
+Modules: `responsive.rs` (measure + overflow into "More"), `plain.rs` (plain words), `actions.rs` (launching, never elevated; hashing; URLs), `signer.rs` (WinVerifyTrust incl. catalogs), `crosshair.rs` (pick a window), `settings.rs`, `shot.rs` (`--screenshot`), `app/rowmenu.rs` (menus, chips, dialogs), `app/keys.rs`, `app/tour.rs`; `tracer-view/src/rules.rs` (include/exclude/highlight/only-problems rules + time range, part of `ViewFilter`).
+Deliberately NOT done / differs from the brief: (1) column WIDTHS are not user-resizable (columns are character-based); the header menu hides Time and PID only and settings store those two flags. (2) When the window is elevated, Explorer / Regedit / properties / URLs are NOT launched at all (a copy dialog instead); a de-elevated launch through the shell was not built or verified, so only a non-elevated window launches them. (3) Rule filtering cost on 1M events is not measured. (4) The toolbar measuring pass runs every frame (frame p99 +0.3-0.6 ms vs S6); caching the widths is the obvious fix. (5) Ctrl+X clears the display without confirmation (as Procmon does; /code-review flagged it).
+Pre-existing flaky test (not touched by M7.1): `etw-core winutil::tests::the_address_space_summary_accounts_for_this_process` failed once in a parallel run, passes alone (6/6).

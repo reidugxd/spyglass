@@ -14,6 +14,7 @@
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::Path;
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::UI::Shell::{
     SEE_MASK_INVOKEIDLIST, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
 };
@@ -129,15 +130,25 @@ impl Launcher {
         if let Some(r) = self.guard(path) {
             return r;
         }
-        // SEE_MASK_NOASYNC keeps the dialog alive until it is shown; the thread that calls this
-        // is a short-lived worker, which is why the dialog needs the wait below.
-        if shell_execute(
+        // The properties verb needs COM on the calling thread and the dialog lives on that thread:
+        // this runs on a dedicated worker, which stays parked for 30 s so the dialog is not torn
+        // down the moment `ShellExecuteExW` returns.
+        // SAFETY: initialises COM on this worker thread only; balanced by `CoUninitialize` below.
+        let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+        let started = shell_execute(
             "properties",
             path,
             None,
             SEE_MASK_INVOKEIDLIST | SEE_MASK_NOASYNC,
-        ) {
+        );
+        if started {
             std::thread::sleep(std::time::Duration::from_secs(30));
+        }
+        if com {
+            // SAFETY: pairs with the successful `CoInitializeEx` above.
+            unsafe { CoUninitialize() };
+        }
+        if started {
             Launched::Started
         } else {
             Launched::Refused {

@@ -50,8 +50,7 @@ impl App {
 
     pub(super) fn clear_display(&mut self) {
         lock(&self.engine.shared).clear();
-        self.table.selected = None;
-        self.table.multi.clear();
+        self.table.clear_selection();
         self.bookmarks.clear();
         self.strip.marker = None;
     }

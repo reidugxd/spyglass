@@ -47,6 +47,16 @@ The window opens at once and without admin rights; capture starts in the backgro
 
 Changing the targets while recording takes effect at once on the running capture: the session is never restarted, so no event is missed in a gap (files and keys a newly added target opened *before* that moment show as unresolved, like for any process that started before the trace).
 
+**Simple and Advanced (M7.1).** The window starts in *Simple* mode: columns Time, Program, What happened, Where, Result, in plain words ("Wrote to file", "Not found"); paging I/O, unresolved events and successful key opens are hidden and the status bar only says "Recording · N events". *Advanced* shows everything (raw operation and status names, PID, all toggles, store presets, ETW counters). Tooltips always show the plain words and the raw name. The choice is remembered.
+
+**Right-click a row** for Include / Exclude / Highlight (program, PID, operation, path, folder, result), "Only problems for this program", hide events before/after, bookmarks, Jump to (Show in Explorer, Open key in Registry Editor, File properties, program's folder), Program (details with the Authenticode signer, watch, stop watching), Copy, Search online and "Check hash on VirusTotal" (the SHA-256 is computed on your PC and only the hash is sent; a one-time confirmation explains it). **Every filter is a chip under the toolbar** with a ✕, plus "Clear all"; Ctrl+Z undoes the last filter change. Right-click also works on the column header, the thermal strip and a target.
+
+**Nothing is ever started as administrator.** When the window runs elevated (a capture needs it) it will not open web pages, Explorer, Regedit or the properties dialog for you; it shows the text with a Copy button instead. There is no "open file" action on purpose. Regedit is opened by writing one value, `HKCU\Software\Microsoft\Windows\CurrentVersion\Applets\Regedit\LastKey`, which tells it which key to show.
+
+**Keyboard:** Ctrl+E start/stop, Space pause, Ctrl+F search, Ctrl+L filters, Ctrl+Z undo filter, Ctrl+B / F3 / Shift+F3 bookmarks, Ctrl+C copy, End newest, Enter details, Esc, Ctrl+X clear (Help menu lists them; none fire while you type in a box).
+
+**Settings** live in `%APPDATA%\Spyglass\settings.toml` (mode, hidden columns, strip mode, store size, tour done); captured data and bookmarks are never stored. A missing or corrupt file means defaults. Demos, screenshots and benchmark runs never read or write it (`--no-settings` does the same on purpose). Hidden helpers: `--screenshot FILE` (writes a PNG of the window and quits), `--window-size WxH`, `--ppp 1.5`, `--advanced`, `--tour`, `--demo-menu`, `--settings-file FILE`.
+
 **The screenshot/recording scenario:** `spyglass-gui.exe --demo` watches `discord.exe` and `steam.exe` (the targets are editable) with the last minute already on the strip: a long burst on the first lane about 33 seconds ago and a shorter one on the second about 12 seconds ago, then a new burst on each lane every 40 seconds, so something hot is always on the strip. The data is synthetic; the status bar says "demo data". The window opens at 1280x760.
 
 All colours, glyphs and sizes of the window live in `crates/tracer-gui/src/theme.rs` (one palette, tests enforce WCAG AA contrast and that the kind hues stay away from the heat ramp).

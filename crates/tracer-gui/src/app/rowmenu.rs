@@ -61,13 +61,17 @@ fn fields(r: &RowData) -> Vec<(String, Field)> {
     ));
     if let Some(path) = &r.path {
         v.push(("This path".to_owned(), Field::Path(path.to_string())));
-        if let Some(dir) = actions::parent_folder(path) {
-            let label = if r.kind == Kind::Registry {
-                "This key and everything below it"
-            } else {
-                "This folder and everything below it"
-            };
-            v.push((label.to_owned(), Field::Subtree(dir.to_owned())));
+        // A registry row's path IS the key; a file row's path is the file, so its folder is the parent.
+        if r.kind == Kind::Registry {
+            v.push((
+                "This key and everything below it".to_owned(),
+                Field::Subtree(path.to_string()),
+            ));
+        } else if let Some(dir) = actions::parent_folder(path) {
+            v.push((
+                "This file's folder and everything below it".to_owned(),
+                Field::Subtree(dir.to_owned()),
+            ));
         }
     }
     if let Some(res) = failure(r) {
@@ -543,7 +547,7 @@ impl App {
                     if self.vt_confirmed {
                         self.virustotal(pid, name);
                     } else {
-                        self.dialogs.push(Dialog::VirusTotal { pid, name });
+                        self.push_dialog(Dialog::VirusTotal { pid, name });
                     }
                 }
                 Act::ShowDetails(seq) => {
@@ -594,7 +598,7 @@ impl App {
             signer: "Checking…".to_owned(),
             ..ProgInfo::default()
         }));
-        self.dialogs.push(Dialog::Program(Arc::clone(&info)));
+        self.push_dialog(Dialog::Program(Arc::clone(&info)));
         let repaint = Arc::clone(&self.engine.repaint);
         let _ = std::thread::Builder::new()
             .name("program".into())
@@ -628,14 +632,24 @@ impl App {
             });
     }
 
+    fn push_dialog(&mut self, d: Dialog) {
+        self.next_dialog += 1;
+        self.dialogs.push((self.next_dialog, d));
+    }
+
     /// Moves dialogs from the workers' outbox to the screen and draws them.
     pub(super) fn dialogs(&mut self, ctx: &egui::Context) {
-        if let Ok(mut o) = self.outbox.lock() {
-            self.dialogs.append(&mut o);
+        let arrived: Vec<Dialog> = self
+            .outbox
+            .lock()
+            .map(|mut o| o.drain(..).collect())
+            .unwrap_or_default();
+        for d in arrived {
+            self.push_dialog(d);
         }
-        let mut close: Option<usize> = None;
+        let mut close: Vec<usize> = Vec::new();
         let mut confirm: Option<(u32, String)> = None;
-        for (i, d) in self.dialogs.iter().enumerate() {
+        for (i, (id, d)) in self.dialogs.iter().enumerate() {
             let title = match d {
                 Dialog::Copyable { .. } => "Not started",
                 Dialog::VirusTotal { .. } => "Check on VirusTotal",
@@ -644,7 +658,7 @@ impl App {
             };
             let mut open = true;
             egui::Window::new(title)
-                .id(#[allow(deprecated)] egui::Id::new(("dialog", i)))
+                .id(#[allow(deprecated)] egui::Id::new(("dialog", *id)))
                 .collapsible(false)
                 .resizable(false)
                 .open(&mut open)
@@ -666,7 +680,7 @@ impl App {
                                 ctx.copy_text(text.clone());
                             }
                             if ui.button("Close").clicked() {
-                                close = Some(i);
+                                close.push(i);
                             }
                         });
                     }
@@ -684,10 +698,10 @@ impl App {
                         ui.horizontal(|ui| {
                             if ui.button("Check hash").clicked() {
                                 confirm = Some((*pid, name.clone()));
-                                close = Some(i);
+                                close.push(i);
                             }
                             if ui.button("Cancel").clicked() {
-                                close = Some(i);
+                                close.push(i);
                             }
                         });
                     }
@@ -709,13 +723,13 @@ impl App {
                             });
                         }
                         if ui.button("Close").clicked() {
-                            close = Some(i);
+                            close.push(i);
                         }
                     }
                     Dialog::Program(info) => {
                         let Ok(p) = info.lock() else { return };
                         ui.set_min_width(380.0);
-                        egui::Grid::new(("prog", i)).num_columns(2).show(ui, |ui| {
+                        egui::Grid::new(("prog", *id)).num_columns(2).show(ui, |ui| {
                             let row = |ui: &mut egui::Ui, k: &str, v: &str| {
                                 ui.label(RichText::new(k).color(P.secondary));
                                 ui.label(RichText::new(v).font(theme::mono_font()));
@@ -741,16 +755,18 @@ impl App {
                                 ctx.copy_text(path.clone());
                             }
                             if ui.button("Close").clicked() {
-                                close = Some(i);
+                                close.push(i);
                             }
                         });
                     }
                 });
             if !open {
-                close = Some(i);
+                close.push(i);
             }
         }
-        if let Some(i) = close {
+        close.sort_unstable();
+        close.dedup();
+        for i in close.into_iter().rev() {
             self.dialogs.remove(i);
         }
         if let Some((pid, name)) = confirm {
@@ -833,7 +849,7 @@ impl App {
                     ts + MOMENT_HALF,
                     8,
                 );
-                self.dialogs.push(Dialog::Top { ts, list });
+                self.push_dialog(Dialog::Top { ts, list });
             }
             StripAct::StopWatching(name) => self.unwatch(&name),
         }

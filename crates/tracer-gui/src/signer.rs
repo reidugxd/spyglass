@@ -3,7 +3,8 @@
 //! Windows signs most of its own files in a CATALOG (a separate signed list of hashes), not inside
 //! the file, so a plain `WinVerifyTrust` on the file says "not signed" for notepad.exe. The check
 //! therefore tries the embedded signature first and then looks the file's hash up in the catalogs.
-//! No revocation or network access (`WTD_REVOKE_NONE`, no UI): it must be fast and silent; the
+//! No revocation check and no UI (`WTD_REVOKE_NONE`); URL retrieval is cache-only
+//! (`WTD_CACHE_ONLY_URL_RETRIEVAL`), so an offline machine does not wait for a network timeout. The
 //! answer is "who signed it and does the signature verify", not a security verdict.
 //! Runs on a worker thread only (it reads the file and talks to the crypto services).
 //!
@@ -21,9 +22,9 @@ use windows::Win32::Security::Cryptography::Catalog::{
 use windows::Win32::Security::Cryptography::{CERT_NAME_SIMPLE_DISPLAY_TYPE, CertGetNameStringW};
 use windows::Win32::Security::WinTrust::{
     WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_CATALOG_INFO, WINTRUST_DATA, WINTRUST_DATA_0,
-    WINTRUST_FILE_INFO, WTD_CHOICE_CATALOG, WTD_CHOICE_FILE, WTD_REVOKE_NONE,
-    WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE, WTHelperGetProvSignerFromChain,
-    WTHelperProvDataFromStateData, WinVerifyTrust,
+    WINTRUST_FILE_INFO, WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_CATALOG, WTD_CHOICE_FILE,
+    WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE,
+    WTHelperGetProvSignerFromChain, WTHelperProvDataFromStateData, WinVerifyTrust,
 };
 use windows::core::PCWSTR;
 
@@ -116,6 +117,7 @@ fn base_data() -> WINTRUST_DATA {
         cbStruct: size_of::<WINTRUST_DATA>() as u32,
         dwUIChoice: WTD_UI_NONE,
         fdwRevocationChecks: WTD_REVOKE_NONE,
+        dwProvFlags: WTD_CACHE_ONLY_URL_RETRIEVAL,
         ..Default::default()
     }
 }

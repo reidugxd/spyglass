@@ -344,6 +344,14 @@ impl Table {
         (self.cache.hits, self.cache.misses)
     }
 
+    /// Forgets every selection and the row a context menu was opened on (after Clear).
+    pub fn clear_selection(&mut self) {
+        self.selected = None;
+        self.multi.clear();
+        self.menu_row = None;
+        self.anchor_row = None;
+    }
+
     /// The first row drawn last frame (screenshots only).
     pub fn first_row(&self) -> Option<RowData> {
         self.rows.first().cloned()
@@ -462,6 +470,9 @@ impl Table {
                     .checked_sub(first)
                     .and_then(|k| self.rows.get(k))
                     .map(|r| (r.seq, r.clone()));
+                if hit.is_none() {
+                    self.menu_row = None;
+                }
                 if let Some((seq, data)) = hit {
                     if resp.secondary_clicked() {
                         // A right-click on a row outside the selection selects just that row.

@@ -1,7 +1,7 @@
 //! First-run guide, Help menu, empty states and "Pick a window" (M7.1 step 5).
 
 use super::keys::SHORTCUTS;
-use super::{App, Phase, bar};
+use super::{App, Phase, bar, number};
 use crate::crosshair::{self, Picked};
 use crate::theme::{self, P};
 use eframe::egui::{self, Align2, RichText};
@@ -186,22 +186,34 @@ impl App {
             ui.add_space((ui.available_height() * 0.28).max(20.0));
             if stored > 0 {
                 ui.label(
-                    RichText::new("No events match your filters").font(theme::bold_font(18.0)),
+                    RichText::new("Nothing to show with these settings")
+                        .font(theme::bold_font(18.0)),
                 );
                 ui.add_space(6.0);
+                let why = if self.simple {
+                    "Simple mode hides routine activity (paging I/O, unresolved events, successful key opens), and any filters you set apply too."
+                } else {
+                    "Your filters, the kind buttons or the search text hide everything recorded so far."
+                };
                 ui.label(
-                    RichText::new(format!(
-                        "{} events are hidden by the filters above.",
-                        stored
-                    ))
-                    .color(P.secondary),
+                    RichText::new(format!("{} events are recorded. {why}", number(stored as u64)))
+                        .color(P.secondary),
                 );
                 ui.add_space(10.0);
-                if ui.button("Clear all filters").clicked() {
-                    self.change_rules(|s| *s = tracer_view::rules::RuleSet::default());
+                if ui.button("Show everything").clicked() {
+                    // Every filter, flag and kind back to "all", in Advanced so nothing stays hidden.
                     self.query_text.clear();
                     self.engine.set_query("");
-                    self.engine.set_failures_only(false);
+                    self.set_simple(false);
+                    self.rules_undo.clear();
+                    self.engine.edit_filter(|f| {
+                        f.rules = Default::default();
+                        f.kinds = tracer_view::KindSet::ALL;
+                        f.failures_only = false;
+                        f.show_ok_open_key = true;
+                        f.show_paging = true;
+                        f.hide_unresolved = false;
+                    });
                 }
             } else if recording {
                 let who = if targets.is_empty() {

@@ -92,7 +92,15 @@ impl Field {
                 e.path().is_some_and(|x| in_subtree(x, p))
                     || e.old_path().is_some_and(|x| in_subtree(x, p))
             }
-            Field::Result(r) => e.status_name().is_some_and(|s| s.eq_ignore_ascii_case(r)),
+            // The text the result column shows (a name, a hex code or "no status"). A result chip made
+            // from a row carries at most 31 bytes of it, so a full-length chip is a prefix test.
+            Field::Result(r) => crate::style::failure_str(e).is_some_and(|s| {
+                s.eq_ignore_ascii_case(r)
+                    || (r.len() >= 31
+                        && s.len() > r.len()
+                        && s.is_char_boundary(r.len())
+                        && s[..r.len()].eq_ignore_ascii_case(r))
+            }),
         }
     }
 }

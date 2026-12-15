@@ -8,6 +8,9 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// The store sizes the window offers (also the only ones a settings file may name).
+pub const STORE_PRESETS_MB: [usize; 3] = [64, 150, 512];
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -48,10 +51,15 @@ impl Settings {
 
     /// Reads `path`; anything wrong gives the defaults.
     pub fn load(path: &Path) -> Settings {
-        std::fs::read_to_string(path)
+        let mut s: Settings = std::fs::read_to_string(path)
             .ok()
             .and_then(|t| toml::from_str(&t).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // A hand-edited size must not switch the memory bound off (or to zero): presets only.
+        if !STORE_PRESETS_MB.contains(&s.store_mb) {
+            s.store_mb = Settings::default().store_mb;
+        }
+        s
     }
 
     /// Writes through a temporary file, so a crash never leaves half a settings file.
@@ -78,6 +86,18 @@ mod tests {
     fn defaults_are_simple_mode_and_the_tour_not_done() {
         let d = Settings::default();
         assert!(d.simple && !d.tour_done && d.store_mb == 150);
+    }
+
+    #[test]
+    fn a_store_size_that_is_not_a_preset_falls_back() {
+        let p = temp("store.toml");
+        for bad in ["0", "99999999"] {
+            std::fs::write(&p, format!("store_mb = {bad}")).unwrap();
+            assert_eq!(Settings::load(&p).store_mb, 150);
+        }
+        std::fs::write(&p, "store_mb = 64").unwrap();
+        assert_eq!(Settings::load(&p).store_mb, 64);
+        let _ = std::fs::remove_file(&p);
     }
 
     #[test]

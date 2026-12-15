@@ -13,7 +13,7 @@
 
 ## 0. Current state (read this first)
 
-M0-M7 are done and committed; **M7.1 (usability, section 7) is in progress and runs before M8; M8 (behavior alerts, section 7) is planned only: show the plan and STOP, no M8 code before the owner approves.** Stack: Rust 1.98.1, `windows` 0.101.0, no ETW crate; GUI is egui (eframe, glow).
+M0-M7 are done and committed; **M7.1 (usability, section 7) is DONE and awaiting the owner's review (report in the last message of 2026-12-16; numbers in BENCHMARKS section 26; user docs in README); M8 (behavior alerts, section 7) is planned only: show the plan and STOP, no M8 code before the owner approves.** Stack: Rust 1.98.1, `windows` 0.101.0, no ETW crate; GUI is egui (eframe, glow).
 Known limits: the CLI idle RAM target (<15 MB) is not met on this machine (two numbers reported in BENCHMARKS); the 64 MB burst memory gate is not met and the ~100-150 MB non-heap burst memory is a KNOWN LIMITATION, no longer chased.
 Hard rules that bite: never enable Kernel-File FILEIO without the event-id filter; output is not ordered by `ts`; registry value data and `KeyName` are empty on this Windows build; PowerShell corrupts non-ASCII when piping; raw bench JSONL must never be committed.
 Full history, numbers and per-milestone details: `docs/PROJECT-STATE.md`.
