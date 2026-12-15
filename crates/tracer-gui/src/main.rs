@@ -8,7 +8,9 @@ mod app;
 mod bench;
 mod engine;
 mod fonts;
+mod responsive;
 mod savedialog;
+mod shot;
 mod strip;
 mod synth;
 mod table;
@@ -88,6 +90,18 @@ struct Args {
     /// Measurement aid: start minimized.
     #[arg(long, hide = true)]
     minimized: bool,
+
+    /// Write a PNG of the window after a few frames and quit (our own pixels, nobody else's window).
+    #[arg(long, hide = true, value_name = "FILE")]
+    screenshot: Option<PathBuf>,
+
+    /// Window size in points, e.g. 800x600 (screenshots and layout checks).
+    #[arg(long, hide = true, value_name = "WxH")]
+    window_size: Option<String>,
+
+    /// Force the UI scale (pixels per point), e.g. 1.5.
+    #[arg(long, hide = true)]
+    ppp: Option<f32>,
 }
 
 fn op_kinds(list: &[String]) -> Vec<OpKind> {
@@ -170,10 +184,18 @@ fn main() -> eframe::Result {
     let legend = args.legend;
     let strip_detail = args.strip_detail;
     let quit_after = args.quit_after.map(Duration::from_secs);
+    let size = args
+        .window_size
+        .as_deref()
+        .and_then(|s| s.split_once('x'))
+        .and_then(|(w, h)| Some([w.parse::<f32>().ok()?, h.parse::<f32>().ok()?]))
+        .unwrap_or([1280.0, 760.0]);
+    let shot = args.screenshot.clone();
+    let ppp = args.ppp;
     let viewport = eframe::egui::ViewportBuilder::default()
         .with_title("Spyglass")
-        .with_inner_size([1280.0, 760.0])
-        .with_min_inner_size([720.0, 360.0]);
+        .with_inner_size(size)
+        .with_min_inner_size([800.0, 420.0]);
     let options = eframe::NativeOptions {
         viewport,
         ..Default::default()
@@ -194,12 +216,12 @@ fn main() -> eframe::Result {
                     ctx.request_repaint();
                 });
             }
-            Ok(Box::new(app::App::new(
-                app_engine,
-                minimized,
-                legend,
-                strip_detail,
-            )))
+            if let Some(p) = ppp {
+                cc.egui_ctx.set_pixels_per_point(p);
+            }
+            let mut a = app::App::new(app_engine, minimized, legend, strip_detail);
+            a.shot = shot.map(|p| shot::Shot::new(p, 25));
+            Ok(Box::new(a))
         }),
     )?;
     engine.shutdown();

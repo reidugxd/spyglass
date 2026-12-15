@@ -24,3 +24,6 @@ serde_json.workspace = true
 
 [build-dependencies]
 embed-manifest = "1.5.1"
+
+[dev-dependencies]
+egui_kittest = "0.38.1"

@@ -3,6 +3,7 @@
 //! `theme`, every action goes through `engine`.
 
 use crate::engine::{Engine, Phase, now_filetime};
+use crate::responsive::{self, Item, Placed};
 use crate::strip::Strip;
 use crate::table::Table;
 use crate::{savedialog, theme};
@@ -39,6 +40,21 @@ pub struct App {
     picker_filter: String,
     query_text: String,
     at_bottom: bool,
+    pub shot: Option<crate::shot::Shot>,
+    snap: Snap,
+    stats_snap: (tracer_view::ViewStats, crate::engine::LiveStats),
+}
+
+/// Per-frame copies the item drawers read (they cannot hold the engine locks while drawing).
+struct Snap {
+    capturing: bool,
+    synthetic: bool,
+    targets: Vec<String>,
+    kinds: tracer_view::KindSet,
+    failures_only: bool,
+    show_ok: bool,
+    show_paging: bool,
+    hide_unresolved: bool,
 }
 
 fn bar(fill: Color32, x: i8, y: i8) -> egui::Frame {
@@ -102,12 +118,24 @@ impl App {
             picker_filter: String::new(),
             query_text: String::new(),
             at_bottom: true,
+            shot: None,
+            stats_snap: Default::default(),
+            snap: Snap {
+                kinds: tracer_view::KindSet::ALL,
+                capturing: false,
+                synthetic: false,
+                targets: Vec::new(),
+                failures_only: false,
+                show_ok: false,
+                show_paging: false,
+                hide_unresolved: false,
+            },
         }
     }
 
     // ---- target bar ------------------------------------------------------------------------
 
-    fn state_text(&self, ui: &mut egui::Ui) {
+    fn state_text(&self, ui: &mut egui::Ui, width: f32) {
         let phase = self.engine.phase();
         let timer = self.engine.recording_for().map(clock).unwrap_or_default();
         let (text, color) = match &phase {
@@ -136,213 +164,306 @@ impl App {
                 P.secondary,
             ),
         };
-        // Added from the right: the text first, so the dot ends up to its left.
-        ui.label(RichText::new(text).color(color).font(theme::mono_font()));
-        if matches!(phase, Phase::Running | Phase::Synthetic(_)) {
+        // Added from the right: the text first, so the dot ends up to its left. A long message is
+        // cut with an ellipsis (the full text is the tooltip), never drawn over its neighbours.
+        let dot = matches!(phase, Phase::Running | Phase::Synthetic(_));
+        let room = (width - if dot { 18.0 } else { 0.0 }).max(40.0);
+        ui.add_sized(
+            [room, 20.0],
+            egui::Label::new(RichText::new(&text).color(color).font(theme::mono_font())).truncate(),
+        )
+        .on_hover_text(&text);
+        if dot {
             ui.label(RichText::new("●").color(P.accent));
         }
     }
 
+    /// State shown by the target bar, captured once per frame so the item drawers stay simple.
     fn target_bar(&mut self, ui: &mut egui::Ui) {
         let phase = self.engine.phase();
-        let capturing = matches!(
+        self.snap.capturing = matches!(
             phase,
             Phase::Starting | Phase::Running | Phase::WaitingForUac
         );
-        let synthetic = matches!(phase, Phase::Synthetic(_) | Phase::Preloading { .. });
-        ui.horizontal(|ui| {
-            if ui
-                .button(RichText::new("⌖").font(theme::mono_font()))
-                .on_hover_text("Pick a running process")
-                .clicked()
-            {
-                self.picker_open = true;
-                self.engine.load_processes();
-            }
-            let targets = self
-                .engine
-                .targets
-                .lock()
-                .map(|t| t.clone())
-                .unwrap_or_default();
-            let mut remove = None;
-            for (i, t) in targets.iter().enumerate() {
-                ui.label(RichText::new(t).font(theme::bold_font(14.0)));
+        self.snap.synthetic = matches!(phase, Phase::Synthetic(_) | Phase::Preloading { .. });
+        self.snap.targets = self
+            .engine
+            .targets
+            .lock()
+            .map(|t| t.clone())
+            .unwrap_or_default();
+        // Items, left to right; the right group is state, pause, start.
+        let add = if self.adding_target {
+            Item::pinned()
+        } else {
+            Item::fixed(5)
+        };
+        let items = [
+            Item::pinned(),                            // 0 pick a process
+            Item::fixed(9),                            // 1 target chips
+            add,                                       // 2 add target
+            Item::pinned().right().flex(110.0, 520.0), // 3 state text
+            Item::fixed(4).right(),                    // 4 pause / resume
+            Item::pinned().right(),                    // 5 start / stop
+        ];
+        responsive::row(self, ui, &items, Self::target_item);
+    }
+
+    fn target_item(&mut self, i: usize, ui: &mut egui::Ui, placed: Placed) {
+        let in_menu = placed == Placed::Menu;
+        match i {
+            0 => {
                 if ui
-                    .add(egui::Button::new(RichText::new("✕").color(P.secondary)).frame(false))
-                    .on_hover_text("Remove this target")
+                    .button(RichText::new("⌖").font(theme::mono_font()))
+                    .on_hover_text("Pick a running process")
                     .clicked()
                 {
-                    remove = Some(i);
+                    self.picker_open = true;
+                    self.engine.load_processes();
                 }
-                ui.add_space(6.0);
             }
-            if let Some(i) = remove {
-                let mut t = targets.clone();
-                t.remove(i);
-                self.engine.set_targets(t);
-            }
-            if self.adding_target {
-                let edit = ui.add(
-                    TextEdit::singleline(&mut self.target_text)
-                        .hint_text("Process name or PID")
-                        .desired_width(190.0)
-                        .font(theme::mono_font()),
-                );
-                if !edit.has_focus() && !edit.lost_focus() {
-                    edit.request_focus();
-                }
-                let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                if enter {
-                    let name = self.target_text.trim().to_owned();
-                    if !name.is_empty() && !targets.iter().any(|x| x.eq_ignore_ascii_case(&name)) {
-                        let mut t = targets.clone();
-                        t.push(name);
-                        self.engine.set_targets(t);
+            1 => {
+                let targets = self.snap.targets.clone();
+                let mut remove = None;
+                for (n, t) in targets.iter().enumerate() {
+                    if in_menu {
+                        if ui.button(format!("Stop watching {t}")).clicked() {
+                            remove = Some(n);
+                            ui.close();
+                        }
+                        continue;
+                    }
+                    ui.label(RichText::new(t).font(theme::bold_font(14.0)));
+                    if ui
+                        .add(egui::Button::new(RichText::new("✕").color(P.secondary)).frame(false))
+                        .on_hover_text("Remove this target")
+                        .clicked()
+                    {
+                        remove = Some(n);
                     }
                 }
-                if enter || escape || edit.lost_focus() {
-                    self.adding_target = false;
-                    self.target_text.clear();
+                if let Some(n) = remove {
+                    let mut t = targets;
+                    t.remove(n);
+                    self.engine.set_targets(t);
                 }
-            } else if ui.button("Add target").clicked() {
-                self.adding_target = true;
             }
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if capturing {
+            2 => self.add_target_item(ui, in_menu),
+            3 => {
+                let Placed::Inline(w) = placed else { return };
+                self.state_text(ui, w);
+            }
+            4 => {
+                let paused = lock(&self.engine.shared).is_paused();
+                if ui.button(if paused { "Resume" } else { "Pause" }).clicked() {
+                    let mut g = lock(&self.engine.shared);
+                    g.toggle_pause();
+                    self.engine.repaint.set_paused(g.is_paused());
+                    ui.close();
+                }
+            }
+            _ => {
+                if self.snap.capturing {
                     if ui.button("Stop").clicked() {
                         self.engine.stop_capture(false);
                     }
-                } else if !synthetic && ui.button("Start capture").clicked() {
+                } else if !self.snap.synthetic && ui.button("Start capture").clicked() {
                     if self.engine.elevated {
                         self.engine.start_capture();
                     } else {
                         self.engine.relaunch_elevated();
                     }
                 }
-                let paused = lock(&self.engine.shared).is_paused();
-                if ui.button(if paused { "Resume" } else { "Pause" }).clicked() {
-                    let mut g = lock(&self.engine.shared);
-                    g.toggle_pause();
-                    self.engine.repaint.set_paused(g.is_paused());
+            }
+        }
+    }
+
+    fn add_target_item(&mut self, ui: &mut egui::Ui, in_menu: bool) {
+        if self.adding_target && !in_menu {
+            let edit = ui.add(
+                TextEdit::singleline(&mut self.target_text)
+                    .hint_text("Process name or PID")
+                    .desired_width(190.0)
+                    .font(theme::mono_font()),
+            );
+            if !edit.has_focus() && !edit.lost_focus() {
+                edit.request_focus();
+            }
+            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            if enter {
+                let name = self.target_text.trim().to_owned();
+                let targets = &self.snap.targets;
+                if !name.is_empty() && !targets.iter().any(|x| x.eq_ignore_ascii_case(&name)) {
+                    let mut t = targets.clone();
+                    t.push(name);
+                    self.engine.set_targets(t);
                 }
-                ui.add_space(8.0);
-                self.state_text(ui);
-            });
-        });
+            }
+            if enter || escape || edit.lost_focus() {
+                self.adding_target = false;
+                self.target_text.clear();
+            }
+        } else if ui.button("Add target").clicked() {
+            self.adding_target = true;
+            ui.close();
+        }
     }
 
     // ---- filter row ------------------------------------------------------------------------
 
     fn filter_row(&mut self, ui: &mut egui::Ui) {
-        let (kinds, failures_only, show_ok, show_paging, hide_unresolved) = {
+        {
             let g = lock(&self.engine.shared);
             let f = g.filter();
-            (
-                f.kinds,
-                f.failures_only,
-                f.show_ok_open_key,
-                f.show_paging,
-                f.hide_unresolved,
-            )
-        };
-        ui.horizontal(|ui| {
-            for (kind, name) in KINDS {
-                let on = kinds.contains(kind);
-                let glyph = RichText::new(theme::kind_icon(kind).glyph())
-                    .font(theme::icon_font(17.0))
-                    .color(if on {
-                        theme::kind_color(kind)
-                    } else {
-                        P.secondary
-                    });
-                let button = egui::Button::new(glyph)
-                    .min_size(vec2(30.0, 24.0))
-                    .fill(if on { P.control } else { P.raised });
-                let tip = if on {
-                    format!("Hide {name}")
-                } else {
-                    format!("Show {name}")
-                };
-                if ui.add(button).on_hover_text(tip).clicked() {
-                    self.engine.toggle_kind(kind);
-                }
-            }
-            if ui
-                .add(
-                    egui::Button::new(
-                        RichText::new(theme::Icon::Question.glyph())
-                            .font(theme::icon_font(15.0))
-                            .color(P.secondary),
-                    )
-                    .min_size(vec2(26.0, 24.0))
-                    .fill(if self.legend_open {
-                        P.control_hover
-                    } else {
-                        P.raised
-                    }),
-                )
-                .on_hover_text("What the icons mean")
-                .clicked()
-            {
-                self.legend_open = !self.legend_open;
-            }
-            ui.add_space(8.0);
-            let edit = ui.add(
-                TextEdit::singleline(&mut self.query_text)
-                    .hint_text("Path contains")
-                    .desired_width(240.0)
-                    .font(theme::mono_font()),
-            );
-            if edit.changed() {
-                self.engine.set_query(&self.query_text);
-            }
-            ui.add_space(8.0);
-            let label = if failures_only {
-                RichText::new(format!("{} Failures only", theme::FAIL_MARK)).color(P.fail)
-            } else {
-                RichText::new("Failures only")
-            };
-            if toggle(ui, failures_only, label) {
-                self.engine.set_failures_only(!failures_only);
-            }
-            // The secondary switches sit in the row when it is wide enough; otherwise they move
-            // into one menu so nothing collides with the buttons on the right.
-            let switches = [
-                ("Successful key opens", show_ok),
-                ("Show paging I/O", show_paging),
-                ("Hide unresolved", hide_unresolved),
-            ];
-            let mut flipped = None;
-            if ui.available_width() >= 625.0 {
-                for (i, (name, on)) in switches.iter().enumerate() {
-                    if toggle(ui, *on, *name) {
-                        flipped = Some(i);
-                    }
-                }
-            } else {
-                ui.menu_button("More filters", |ui| {
-                    for (i, (name, on)) in switches.iter().enumerate() {
-                        let mut v = *on;
-                        if ui.checkbox(&mut v, *name).changed() {
-                            flipped = Some(i);
-                        }
-                    }
-                });
-            }
-            match flipped {
-                Some(0) => self.engine.set_show_ok_open_key(!show_ok),
-                Some(1) => self.engine.set_show_paging(!show_paging),
-                Some(2) => self.engine.set_hide_unresolved(!hide_unresolved),
-                _ => {}
-            }
+            self.snap.kinds = f.kinds;
+            self.snap.failures_only = f.failures_only;
+            self.snap.show_ok = f.show_ok_open_key;
+            self.snap.show_paging = f.show_paging;
+            self.snap.hide_unresolved = f.hide_unresolved;
+        }
+        // Priority: the higher the number, the earlier an item moves into the "More" menu.
+        let items = [
+            Item::fixed(5),                    // 0 kind toggles
+            Item::fixed(6),                    // 1 legend
+            Item::pinned().flex(130.0, 320.0), // 2 path box
+            Item::fixed(4),                    // 3 failures only
+            Item::fixed(9),                    // 4 successful key opens
+            Item::fixed(8),                    // 5 paging
+            Item::fixed(7),                    // 6 unresolved
+            Item::fixed(1).right(),            // 7 jump to latest
+            Item::fixed(3).right(),            // 8 clear
+            Item::fixed(2).right(),            // 9 export
+            Item::pinned().right(),            // 10 details
+        ];
+        responsive::row(self, ui, &items, Self::filter_item);
+    }
 
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if toggle(ui, self.details_open, "Details") {
-                    self.details_open = !self.details_open;
+    fn filter_item(&mut self, i: usize, ui: &mut egui::Ui, placed: Placed) {
+        let in_menu = placed == Placed::Menu;
+        match i {
+            0 => {
+                for (kind, name) in KINDS {
+                    let on = self.snap.kinds.contains(kind);
+                    if in_menu {
+                        let mut v = on;
+                        if ui.checkbox(&mut v, format!("Show {name}")).changed() {
+                            self.engine.toggle_kind(kind);
+                        }
+                        continue;
+                    }
+                    let glyph = RichText::new(theme::kind_icon(kind).glyph())
+                        .font(theme::icon_font(17.0))
+                        .color(if on {
+                            theme::kind_color(kind)
+                        } else {
+                            P.secondary
+                        });
+                    let button = egui::Button::new(glyph)
+                        .min_size(vec2(30.0, 24.0))
+                        .fill(if on { P.control } else { P.raised });
+                    let tip = if on {
+                        format!("Hide {name}")
+                    } else {
+                        format!("Show {name}")
+                    };
+                    if ui.add(button).on_hover_text(tip).clicked() {
+                        self.engine.toggle_kind(kind);
+                    }
                 }
+            }
+            1 => {
+                if in_menu {
+                    if ui.button("What the icons mean").clicked() {
+                        self.legend_open = !self.legend_open;
+                        ui.close();
+                    }
+                } else if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(theme::Icon::Question.glyph())
+                                .font(theme::icon_font(15.0))
+                                .color(P.secondary),
+                        )
+                        .min_size(vec2(26.0, 24.0))
+                        .fill(if self.legend_open {
+                            P.control_hover
+                        } else {
+                            P.raised
+                        }),
+                    )
+                    .on_hover_text("What the icons mean")
+                    .clicked()
+                {
+                    self.legend_open = !self.legend_open;
+                }
+            }
+            2 => {
+                let Placed::Inline(w) = placed else { return };
+                let edit = ui.add(
+                    TextEdit::singleline(&mut self.query_text)
+                        .hint_text("Path contains")
+                        .desired_width(w)
+                        .font(theme::mono_font()),
+                );
+                if edit.changed() {
+                    self.engine.set_query(&self.query_text);
+                }
+            }
+            3 => {
+                let on = self.snap.failures_only;
+                if in_menu {
+                    let mut v = on;
+                    if ui.checkbox(&mut v, "Failures only").changed() {
+                        self.engine.set_failures_only(v);
+                    }
+                    return;
+                }
+                let label = if on {
+                    RichText::new(format!("{} Failures only", theme::FAIL_MARK)).color(P.fail)
+                } else {
+                    RichText::new("Failures only")
+                };
+                if toggle(ui, on, label) {
+                    self.engine.set_failures_only(!on);
+                }
+            }
+            4..=6 => {
+                let (name, on) = match i {
+                    4 => ("Successful key opens", self.snap.show_ok),
+                    5 => ("Show paging I/O", self.snap.show_paging),
+                    _ => ("Hide unresolved", self.snap.hide_unresolved),
+                };
+                let flipped = if in_menu {
+                    let mut v = on;
+                    ui.checkbox(&mut v, name).changed()
+                } else {
+                    toggle(ui, on, name)
+                };
+                if flipped {
+                    match i {
+                        4 => self.engine.set_show_ok_open_key(!on),
+                        5 => self.engine.set_show_paging(!on),
+                        _ => self.engine.set_hide_unresolved(!on),
+                    }
+                }
+            }
+            7 => {
+                if !self.at_bottom && ui.button("Jump to latest").clicked() {
+                    self.table.scroll_to_end();
+                    self.strip.marker = None;
+                    ui.close();
+                }
+            }
+            8 => {
+                if ui.button("Clear").clicked() {
+                    lock(&self.engine.shared).clear();
+                    self.table.selected = None;
+                    self.strip.marker = None;
+                    ui.close();
+                }
+            }
+            9 => {
                 ui.menu_button("Export…", |ui| {
                     for (filtered, text) in
                         [(true, "The filtered view"), (false, "Everything stored")]
@@ -358,17 +479,13 @@ impl App {
                         }
                     }
                 });
-                if ui.button("Clear").clicked() {
-                    lock(&self.engine.shared).clear();
-                    self.table.selected = None;
-                    self.strip.marker = None;
+            }
+            _ => {
+                if toggle(ui, self.details_open, "Details") {
+                    self.details_open = !self.details_open;
                 }
-                if !self.at_bottom && ui.button("Jump to latest").clicked() {
-                    self.table.scroll_to_end();
-                    self.strip.marker = None;
-                }
-            });
-        });
+            }
+        }
     }
 
     // ---- details drawer --------------------------------------------------------------------
@@ -414,38 +531,72 @@ impl App {
 
     // ---- status bar ------------------------------------------------------------------------
 
-    fn status_bar(&self, ui: &mut egui::Ui) {
-        let stats = lock(&self.engine.shared).stats();
-        let live = self.engine.stats.lock().map(|s| *s).unwrap_or_default();
-        let num = |s: String| RichText::new(s).font(theme::mono_font());
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        self.stats_snap = (
+            lock(&self.engine.shared).stats(),
+            self.engine.stats.lock().map(|s| *s).unwrap_or_default(),
+        );
         ui.spacing_mut().item_spacing.x = 2.0;
-        ui.horizontal(|ui| {
-            // Each segment is its own raised block; the base shows through between them.
-            let seg = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
+        let paused = self.stats_snap.0.paused;
+        let evicted = self.stats_snap.0.evicted > 0;
+        let demo = self.engine.demo;
+        // Higher priority number = moves into the menu earlier. The store size stays (its menu is
+        // the budget presets); the notice takes what is left.
+        let items = [
+            Item::fixed(5), // 0 events/s
+            Item::fixed(4), // 1 dropped
+            Item::fixed(3), // 2 ETW lost
+            Item::pinned(), // 3 store
+            if evicted {
+                Item::fixed(2)
+            } else {
+                Item::fixed(9)
+            }, // 4 evicted (empty when none)
+            if paused {
+                Item::pinned()
+            } else {
+                Item::fixed(9)
+            }, // 5 paused (empty when not)
+            Item::fixed(6), // 6 elevated
+            if demo { Item::fixed(7) } else { Item::fixed(9) }, // 7 demo
+            Item::pinned().flex(0.0, 600.0), // 8 notice
+        ];
+        responsive::row(self, ui, &items, Self::status_item);
+    }
+
+    fn status_item(&mut self, i: usize, ui: &mut egui::Ui, placed: Placed) {
+        let (stats, live) = (self.stats_snap.0, self.stats_snap.1);
+        let num = |s: String| RichText::new(s).font(theme::mono_font());
+        let in_menu = placed == Placed::Menu;
+        // Each segment is its own raised block; the base shows through between them.
+        let seg = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
+            if in_menu {
+                add(ui);
+            } else {
                 bar(P.raised, 10, 4).show(ui, |ui| add(ui));
-            };
-            seg(ui, &mut |ui| {
+            }
+        };
+        match i {
+            0 => seg(ui, &mut |ui| {
                 ui.label(num(format!("{} events/s", number(stats.eps_now))));
-            });
-            seg(ui, &mut |ui| {
+            }),
+            1 => seg(ui, &mut |ui| {
                 ui.label(num(format!("dropped {}", number(live.drops))));
-            });
-            seg(ui, &mut |ui| {
+            }),
+            2 => seg(ui, &mut |ui| {
                 ui.label(num(format!("ETW lost {}", number(live.etw_lost))));
-            });
-            seg(ui, &mut |ui| {
+            }),
+            3 => seg(ui, &mut |ui| {
                 let mb = self.engine.store_mb.load(Relaxed);
+                let m = stats.store_bytes as f64 / 1_048_576.0;
+                // One decimal below 10 MB, so a small store does not read as empty.
+                let used = if m < 10.0 {
+                    format!("{m:.1}")
+                } else {
+                    format!("{}", m.round())
+                };
                 let text = format!(
-                    "store {} / {} MB",
-                    // One decimal below 10 MB, so a small store does not read as empty.
-                    {
-                        let m = stats.store_bytes as f64 / 1_048_576.0;
-                        if m < 10.0 {
-                            format!("{m:.1}")
-                        } else {
-                            format!("{}", m.round())
-                        }
-                    },
+                    "store {used} / {} MB",
                     (stats.store_budget as f64 / 1_048_576.0).round()
                 );
                 ui.menu_button(num(text), |ui| {
@@ -460,47 +611,96 @@ impl App {
                         }
                     }
                 });
-            });
-            if stats.evicted > 0 {
-                seg(ui, &mut |ui| {
-                    ui.label(num(format!("{} oldest events evicted", number(stats.evicted))))
-                        .on_hover_text("The store is full: the oldest events make room for new ones. A larger store keeps more.");
-                });
-            }
-            if stats.paused {
-                seg(ui, &mut |ui| {
-                    ui.label(num(format!(
-                        "paused, {} arrived since",
-                        number(stats.arrived_while_paused)
-                    )));
-                });
-            }
-            seg(ui, &mut |ui| {
+            }),
+            4 if stats.evicted > 0 => seg(ui, &mut |ui| {
+                ui.label(num(format!("{} oldest events evicted", number(stats.evicted))))
+                    .on_hover_text("The store is full: the oldest events make room for new ones. A larger store keeps more.");
+            }),
+            5 if stats.paused => seg(ui, &mut |ui| {
+                ui.label(num(format!(
+                    "paused, {} arrived since",
+                    number(stats.arrived_while_paused)
+                )));
+            }),
+            6 => seg(ui, &mut |ui| {
                 ui.label(if self.engine.elevated {
                     "elevated"
                 } else {
                     "not elevated"
                 });
-            });
-            if self.engine.demo {
-                seg(ui, &mut |ui| {
-                    ui.label(RichText::new("demo data").color(P.secondary));
-                });
+            }),
+            7 if self.engine.demo => seg(ui, &mut |ui| {
+                ui.label(RichText::new("demo data").color(P.secondary));
+            }),
+            8 => {
+                let Placed::Inline(w) = placed else { return };
+                let notice = self
+                    .engine
+                    .notice
+                    .lock()
+                    .map(|n| n.clone())
+                    .unwrap_or_default();
+                if !notice.is_empty() {
+                    seg(ui, &mut |ui| {
+                        ui.add_sized(
+                            [(w - 20.0).max(20.0), 18.0],
+                            egui::Label::new(RichText::new(notice.clone()).color(P.secondary))
+                                .truncate(),
+                        )
+                        .on_hover_text(&notice);
+                    });
+                }
             }
-            let notice = self
-                .engine
-                .notice
-                .lock()
-                .map(|n| n.clone())
-                .unwrap_or_default();
-            if !notice.is_empty() {
-                seg(ui, &mut |ui| {
-                    ui.label(RichText::new(notice.clone()).color(P.secondary));
-                });
-            }
-        });
+            _ => {}
+        }
     }
 
+    #[allow(clippy::too_many_lines)]
+    fn layout(&mut self, ui: &mut egui::Ui, now: i64) {
+        let shared = Arc::clone(&self.engine.shared);
+        egui::Panel::top("targets")
+            .frame(bar(P.raised, theme::BAR_PAD_X, theme::BAR_PAD_Y))
+            .show_separator_line(false)
+            .show(ui, |ui| self.target_bar(ui));
+        let mut strip_out = Default::default();
+        egui::Panel::top("strip")
+            .frame(egui::Frame::new().fill(P.raised))
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                strip_out = self
+                    .strip
+                    .show(ui, &shared, now, self.engine.strip_pending_secs())
+            });
+        egui::Panel::top("filters")
+            .frame(bar(P.base, theme::BAR_PAD_X, theme::BAR_PAD_Y))
+            .show_separator_line(false)
+            .show(ui, |ui| self.filter_row(ui));
+        egui::Panel::bottom("status")
+            .frame(bar(P.base, 0, 2))
+            .show_separator_line(false)
+            .show(ui, |ui| self.status_bar(ui));
+        if self.details_open {
+            egui::Panel::right("details")
+                .frame(bar(P.raised, 14, 12))
+                .show_separator_line(false)
+                .default_size(400.0)
+                .size_range(260.0..=900.0)
+                .show(ui, |ui| self.details(ui));
+        }
+        let mut table_out = Default::default();
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(P.base))
+            .show(ui, |ui| table_out = self.table.show(ui, &shared));
+        self.at_bottom = table_out.at_bottom;
+        if let Some(ts) = strip_out.clicked {
+            let row = lock(&shared).rank_for_ts(ts);
+            self.table.scroll_to_row(row);
+        }
+
+        // Motion: only the strip. The window never asks for frames from here: a clock thread steps
+        // the strip while it has heat in view, the ticker advances the recording timer.
+        self.engine.strip_active.store(strip_out.active, Relaxed);
+    }
     // ---- legend ----------------------------------------------------------------------------
 
     /// Every icon with what it means, grouped by kind: the one legend the table needs.
@@ -693,6 +893,9 @@ impl eframe::App for App {
                 b.frame(frame.info().cpu_usage);
             }
         }
+        if let Some(s) = self.shot.as_mut() {
+            s.frame(ui.ctx());
+        }
         if std::mem::take(&mut self.minimize_first) {
             ui.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
@@ -706,54 +909,13 @@ impl eframe::App for App {
             now_filetime()
         };
 
-        egui::Panel::top("targets")
-            .frame(bar(P.raised, theme::BAR_PAD_X, theme::BAR_PAD_Y))
-            .show_separator_line(false)
-            .show(ui, |ui| self.target_bar(ui));
-        let mut strip_out = Default::default();
-        egui::Panel::top("strip")
-            .frame(egui::Frame::new().fill(P.raised))
-            .show_separator_line(false)
-            .show(ui, |ui| {
-                strip_out = self
-                    .strip
-                    .show(ui, &shared, now, self.engine.strip_pending_secs())
-            });
-        egui::Panel::top("filters")
-            .frame(bar(P.base, theme::BAR_PAD_X, theme::BAR_PAD_Y))
-            .show_separator_line(false)
-            .show(ui, |ui| self.filter_row(ui));
-        egui::Panel::bottom("status")
-            .frame(bar(P.base, 0, 2))
-            .show_separator_line(false)
-            .show(ui, |ui| self.status_bar(ui));
-        if self.details_open {
-            egui::Panel::right("details")
-                .frame(bar(P.raised, 14, 12))
-                .show_separator_line(false)
-                .default_size(400.0)
-                .size_range(260.0..=900.0)
-                .show(ui, |ui| self.details(ui));
-        }
-        let mut table_out = Default::default();
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(P.base))
-            .show(ui, |ui| table_out = self.table.show(ui, &shared));
-        self.at_bottom = table_out.at_bottom;
-        if let Some(ts) = strip_out.clicked {
-            let row = lock(&shared).rank_for_ts(ts);
-            self.table.scroll_to_row(row);
-        }
+        self.layout(ui, now);
         if self.picker_open {
             self.picker(ui.ctx());
         }
         if self.legend_open {
             self.legend(ui.ctx());
         }
-
-        // Motion: only the strip. The window never asks for frames from here: a clock thread steps
-        // the strip while it has heat in view, the ticker advances the recording timer.
-        self.engine.strip_active.store(strip_out.active, Relaxed);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -778,5 +940,96 @@ mod tests {
         assert_eq!(clock(Duration::from_secs(42)), "00:42");
         assert_eq!(clock(Duration::from_secs(61)), "01:01");
         assert_eq!(clock(Duration::from_secs(3_725)), "1:02:05");
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::NodeT;
+
+    fn test_app(demo: bool, paused_text: bool) -> App {
+        let engine = Engine::new(
+            crate::engine::Settings {
+                store_bytes: 4 << 20,
+                capture: tracer_capture::CaptureConfig::default(),
+                targets: vec!["discord.exe".into(), "steam.exe".into()],
+                demo,
+            },
+            None,
+        );
+        if paused_text {
+            lock(&engine.shared).pause();
+        }
+        let ctx_theme = |ctx: &egui::Context| theme::apply(ctx);
+        let _ = ctx_theme;
+        App::new(engine, false, false, false)
+    }
+
+    /// Interactive widget rects of one frame, as the accessibility tree reports them.
+    fn rects(harness: &Harness<'_, App>, scale: f32) -> Vec<(String, egui::Rect)> {
+        use egui::accesskit::Role;
+        let mut out = Vec::new();
+        for n in harness.root().children_recursive() {
+            let node = n.accesskit_node();
+            if !matches!(
+                node.role(),
+                Role::Button | Role::TextInput | Role::CheckBox | Role::MenuItem | Role::ComboBox
+            ) {
+                continue;
+            }
+            if let Some(b) = node.bounding_box() {
+                let label = node.label().unwrap_or_default();
+                out.push((
+                    label,
+                    egui::Rect::from_min_max(
+                        egui::pos2(b.x0 as f32 / scale, b.y0 as f32 / scale),
+                        egui::pos2(b.x1 as f32 / scale, b.y1 as f32 / scale),
+                    ),
+                ));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn no_two_interactive_widgets_overlap_at_any_width_or_scale() {
+        for scale in [1.0f32, 1.25, 1.5, 2.0] {
+            for width in [800.0f32, 1024.0, 1280.0, 1600.0, 1920.0] {
+                for (demo, paused) in [(false, false), (true, true)] {
+                    let mut harness = Harness::builder()
+                        .with_size(egui::vec2(width, 500.0))
+                        .with_pixels_per_point(scale)
+                        .build_ui_state(
+                            |ui, app: &mut App| {
+                                theme::apply(ui.ctx());
+                                app.layout(ui, now_filetime());
+                            },
+                            test_app(demo, paused),
+                        );
+                    harness.run();
+                    let r = rects(&harness, scale);
+                    assert!(
+                        r.len() >= 4,
+                        "{width}@{scale}: only {} widgets found",
+                        r.len()
+                    );
+                    for (i, (la, a)) in r.iter().enumerate() {
+                        assert!(
+                            a.max.x <= width + 0.5,
+                            "{width}@{scale}: '{la}' runs past the window edge ({a:?})"
+                        );
+                        for (lb, b) in r.iter().skip(i + 1) {
+                            let inter = a.intersect(*b);
+                            assert!(
+                                inter.width() <= 0.5 || inter.height() <= 0.5,
+                                "{width}@{scale}: '{la}' {a:?} overlaps '{lb}' {b:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }
