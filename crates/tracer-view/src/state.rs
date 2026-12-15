@@ -85,9 +85,11 @@ pub struct RowData {
     /// Failure text for the result column; empty on success.
     pub result: Label,
     pub severity: Severity,
+    /// A highlight rule matches this row.
+    pub highlight: bool,
 }
 
-fn row_data(r: &PackedRef<'_>) -> RowData {
+fn row_data(r: &PackedRef<'_>, rules: &crate::rules::RuleSet) -> RowData {
     RowData {
         seq: r.seq(),
         ts: r.ts(),
@@ -100,6 +102,7 @@ fn row_data(r: &PackedRef<'_>) -> RowData {
         unresolved: r.unresolved(),
         result: failure_str(r).map(Label::new).unwrap_or_default(),
         severity: severity(r),
+        highlight: rules.highlighted(r),
     }
 }
 
@@ -683,7 +686,7 @@ impl ViewState {
                 continue;
             }
             for &p in &c.matches[skip..] {
-                out.push(row_data(&chunk.get(p as usize)));
+                out.push(row_data(&chunk.get(p as usize), &self.filter.rules));
                 if out.len() == count {
                     return;
                 }
@@ -692,7 +695,7 @@ impl ViewState {
         }
         let tail = self.store.tail();
         for &p in &self.tail_matches[skip.min(self.tail_matches.len())..] {
-            out.push(row_data(&tail.get(p as usize)));
+            out.push(row_data(&tail.get(p as usize), &self.filter.rules));
             if out.len() == count {
                 return;
             }

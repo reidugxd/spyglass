@@ -95,6 +95,8 @@ pub struct ViewFilter {
     pub show_paging: bool,
     /// Hide every row whose path could not be resolved (a file or key opened before the trace).
     pub hide_unresolved: bool,
+    /// Include / exclude / highlight rules and the time range (the chips of the window).
+    pub rules: crate::rules::RuleSet,
 }
 
 impl Default for ViewFilter {
@@ -112,6 +114,7 @@ impl Default for ViewFilter {
             show_ok_open_key: false,
             show_paging: true,
             hide_unresolved: false,
+            rules: Default::default(),
         }
     }
 }
@@ -259,6 +262,9 @@ impl ViewFilter {
             return false;
         }
         if self.hide_unresolved && e.unresolved() {
+            return false;
+        }
+        if !self.rules.is_empty() && !self.rules.passes(e) {
             return false;
         }
         if !self.procs.is_empty() {

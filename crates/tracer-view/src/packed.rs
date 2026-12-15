@@ -47,6 +47,10 @@ pub trait EventView {
     fn path_key(&self) -> Option<usize> {
         None
     }
+    /// The event time (FILETIME ticks) when the form stores one; time-range rules need it.
+    fn timestamp(&self) -> Option<i64> {
+        None
+    }
     /// `true` when the operation reported a failing status. Overridden by the stored form, which
     /// classified the status once at push time.
     fn failed(&self) -> bool
@@ -534,6 +538,9 @@ fn arc_key(a: &Arc<str>) -> usize {
 }
 
 impl EventView for PackedRef<'_> {
+    fn timestamp(&self) -> Option<i64> {
+        Some(self.p().ts)
+    }
     fn kind(&self) -> Kind {
         self.p().kind
     }
