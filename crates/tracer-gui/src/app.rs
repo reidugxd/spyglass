@@ -42,6 +42,8 @@ pub struct App {
     at_bottom: bool,
     pub shot: Option<crate::shot::Shot>,
     snap: Snap,
+    pub simple: bool,
+    advanced_flags: (bool, bool, bool),
     stats_snap: (tracer_view::ViewStats, crate::engine::LiveStats),
 }
 
@@ -50,6 +52,7 @@ struct Snap {
     capturing: bool,
     synthetic: bool,
     targets: Vec<String>,
+    ids: Vec<usize>,
     kinds: tracer_view::KindSet,
     failures_only: bool,
     show_ok: bool,
@@ -97,7 +100,7 @@ impl App {
         legend_open: bool,
         strip_detail: bool,
     ) -> Self {
-        App {
+        let app = App {
             engine,
             frames: 0,
             minimize_first,
@@ -119,18 +122,23 @@ impl App {
             query_text: String::new(),
             at_bottom: true,
             shot: None,
+            advanced_flags: (false, false, false),
+            simple: true,
             stats_snap: Default::default(),
             snap: Snap {
                 kinds: tracer_view::KindSet::ALL,
                 capturing: false,
                 synthetic: false,
                 targets: Vec::new(),
+                ids: Vec::new(),
                 failures_only: false,
                 show_ok: false,
                 show_paging: false,
                 hide_unresolved: false,
             },
-        }
+        };
+        app.apply_simple_flags();
+        app
     }
 
     // ---- target bar ------------------------------------------------------------------------
@@ -168,11 +176,17 @@ impl App {
         // cut with an ellipsis (the full text is the tooltip), never drawn over its neighbours.
         let dot = matches!(phase, Phase::Running | Phase::Synthetic(_));
         let room = (width - if dot { 18.0 } else { 0.0 }).max(40.0);
-        ui.add_sized(
-            [room, 20.0],
-            egui::Label::new(RichText::new(&text).color(color).font(theme::mono_font())).truncate(),
-        )
-        .on_hover_text(&text);
+        ui.allocate_ui_with_layout(
+            vec2(room, 20.0),
+            Layout::right_to_left(Align::Center),
+            |ui| {
+                ui.add(
+                    egui::Label::new(RichText::new(&text).color(color).font(theme::mono_font()))
+                        .truncate(),
+                )
+                .on_hover_text(&text);
+            },
+        );
         if dot {
             ui.label(RichText::new("●").color(P.accent));
         }
@@ -312,6 +326,34 @@ impl App {
 
     // ---- filter row ------------------------------------------------------------------------
 
+    /// Switches between Simple and Advanced. Simple hides paging I/O, unresolved events and
+    /// successful key opens; the Advanced choices are kept and come back.
+    pub fn set_simple(&mut self, simple: bool) {
+        if simple == self.simple {
+            return;
+        }
+        self.simple = simple;
+        self.table.simple = simple;
+        if simple {
+            let g = lock(&self.engine.shared);
+            let f = g.filter();
+            self.advanced_flags = (f.show_ok_open_key, f.show_paging, f.hide_unresolved);
+            drop(g);
+            self.apply_simple_flags();
+        } else {
+            let (ok, paging, unresolved) = self.advanced_flags;
+            self.engine.set_show_ok_open_key(ok);
+            self.engine.set_show_paging(paging);
+            self.engine.set_hide_unresolved(unresolved);
+        }
+    }
+
+    fn apply_simple_flags(&self) {
+        self.engine.set_show_ok_open_key(false);
+        self.engine.set_show_paging(false);
+        self.engine.set_hide_unresolved(true);
+    }
+
     fn filter_row(&mut self, ui: &mut egui::Ui) {
         {
             let g = lock(&self.engine.shared);
@@ -323,23 +365,36 @@ impl App {
             self.snap.hide_unresolved = f.hide_unresolved;
         }
         // Priority: the higher the number, the earlier an item moves into the "More" menu.
-        let items = [
-            Item::fixed(5),                    // 0 kind toggles
-            Item::fixed(6),                    // 1 legend
-            Item::pinned().flex(130.0, 320.0), // 2 path box
-            Item::fixed(4),                    // 3 failures only
-            Item::fixed(9),                    // 4 successful key opens
-            Item::fixed(8),                    // 5 paging
-            Item::fixed(7),                    // 6 unresolved
-            Item::fixed(1).right(),            // 7 jump to latest
-            Item::fixed(3).right(),            // 8 clear
-            Item::fixed(2).right(),            // 9 export
-            Item::pinned().right(),            // 10 details
-        ];
+        // Simple mode shows only the kind toggles, the search box and "Only problems".
+        let simple = self.simple;
+        let mut ids: Vec<usize> = Vec::with_capacity(12);
+        let mut items: Vec<Item> = Vec::with_capacity(12);
+        let mut add = |id: usize, item: Item| {
+            ids.push(id);
+            items.push(item);
+        };
+        add(0, Item::fixed(5));
+        if !simple {
+            add(1, Item::fixed(6));
+        }
+        add(2, Item::pinned().flex(130.0, 320.0));
+        add(3, Item::fixed(4));
+        if !simple {
+            add(4, Item::fixed(9));
+            add(5, Item::fixed(8));
+            add(6, Item::fixed(7));
+        }
+        add(7, Item::fixed(1).right());
+        add(8, Item::fixed(3).right());
+        add(9, Item::fixed(2).right());
+        add(11, Item::pinned().right());
+        add(10, Item::pinned().right());
+        self.snap.ids = ids;
         responsive::row(self, ui, &items, Self::filter_item);
     }
 
-    fn filter_item(&mut self, i: usize, ui: &mut egui::Ui, placed: Placed) {
+    fn filter_item(&mut self, slot: usize, ui: &mut egui::Ui, placed: Placed) {
+        let i = self.snap.ids[slot];
         let in_menu = placed == Placed::Menu;
         match i {
             0 => {
@@ -402,7 +457,11 @@ impl App {
                 let Placed::Inline(w) = placed else { return };
                 let edit = ui.add(
                     TextEdit::singleline(&mut self.query_text)
-                        .hint_text("Path contains")
+                        .hint_text(if self.simple {
+                            "Search"
+                        } else {
+                            "Path contains"
+                        })
                         .desired_width(w)
                         .font(theme::mono_font()),
                 );
@@ -414,15 +473,30 @@ impl App {
                 let on = self.snap.failures_only;
                 if in_menu {
                     let mut v = on;
-                    if ui.checkbox(&mut v, "Failures only").changed() {
+                    if ui
+                        .checkbox(
+                            &mut v,
+                            if self.simple {
+                                "Only problems"
+                            } else {
+                                "Failures only"
+                            },
+                        )
+                        .changed()
+                    {
                         self.engine.set_failures_only(v);
                     }
                     return;
                 }
-                let label = if on {
-                    RichText::new(format!("{} Failures only", theme::FAIL_MARK)).color(P.fail)
+                let name = if self.simple {
+                    "Only problems"
                 } else {
-                    RichText::new("Failures only")
+                    "Failures only"
+                };
+                let label = if on {
+                    RichText::new(format!("{} {name}", theme::FAIL_MARK)).color(P.fail)
+                } else {
+                    RichText::new(name)
                 };
                 if toggle(ui, on, label) {
                     self.engine.set_failures_only(!on);
@@ -479,6 +553,18 @@ impl App {
                         }
                     }
                 });
+            }
+            11 => {
+                // Simple | Advanced, one segmented control.
+                let mut pick = None;
+                for (simple, name) in [(false, "Advanced"), (true, "Simple")] {
+                    if toggle(ui, self.simple == simple, name) && self.simple != simple {
+                        pick = Some(simple);
+                    }
+                }
+                if let Some(s) = pick {
+                    self.set_simple(s);
+                }
             }
             _ => {
                 if toggle(ui, self.details_open, "Details") {
@@ -537,6 +623,20 @@ impl App {
             self.engine.stats.lock().map(|s| *s).unwrap_or_default(),
         );
         ui.spacing_mut().item_spacing.x = 2.0;
+        if self.simple {
+            let missed = self.stats_snap.1.drops + self.stats_snap.1.etw_lost > 0;
+            let items = [
+                Item::pinned(),
+                if missed {
+                    Item::fixed(1)
+                } else {
+                    Item::fixed(9)
+                },
+                Item::pinned().flex(0.0, 700.0),
+            ];
+            responsive::row(self, ui, &items, Self::status_item_simple);
+            return;
+        }
         let paused = self.stats_snap.0.paused;
         let evicted = self.stats_snap.0.evicted > 0;
         let demo = self.engine.demo;
@@ -562,6 +662,62 @@ impl App {
             Item::pinned().flex(0.0, 600.0), // 8 notice
         ];
         responsive::row(self, ui, &items, Self::status_item);
+    }
+
+    /// Simple mode: "Recording · N events", no ETW internals; a plain warning if events were missed.
+    fn status_item_simple(&mut self, i: usize, ui: &mut egui::Ui, placed: Placed) {
+        let (stats, live) = (self.stats_snap.0, self.stats_snap.1);
+        let seg = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
+            bar(P.raised, 10, 4).show(ui, |ui| add(ui));
+        };
+        match i {
+            0 => {
+                let word = if stats.paused {
+                    "Paused"
+                } else if matches!(self.engine.phase(), Phase::Running | Phase::Synthetic(_)) {
+                    "Recording"
+                } else {
+                    "Not recording"
+                };
+                seg(ui, &mut |ui| {
+                    ui.label(format!("{word} · {} events", number(stats.stored as u64)));
+                });
+            }
+            1 if live.drops + live.etw_lost > 0 => {
+                if placed == Placed::Menu {
+                    ui.label("Some activity was missed");
+                    return;
+                }
+                seg(ui, &mut |ui| {
+                    ui.label(RichText::new("Some activity was missed").color(P.fail))
+                        .on_hover_text(format!(
+                            "The computer was too busy to hand over every event: {} dropped, {} lost by Windows. Switch to Advanced for details.",
+                            number(live.drops),
+                            number(live.etw_lost)
+                        ));
+                });
+            }
+            2 => {
+                let Placed::Inline(w) = placed else { return };
+                let notice = self
+                    .engine
+                    .notice
+                    .lock()
+                    .map(|n| n.clone())
+                    .unwrap_or_default();
+                if !notice.is_empty() {
+                    seg(ui, &mut |ui| {
+                        ui.add_sized(
+                            [(w - 20.0).max(20.0), 18.0],
+                            egui::Label::new(RichText::new(notice.clone()).color(P.secondary))
+                                .truncate(),
+                        )
+                        .on_hover_text(&notice);
+                    });
+                }
+            }
+            _ => {}
+        }
     }
 
     fn status_item(&mut self, i: usize, ui: &mut egui::Ui, placed: Placed) {

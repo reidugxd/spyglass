@@ -26,6 +26,13 @@ pub const C_OP: usize = 4;
 pub const C_DIR: usize = 5;
 pub const C_NAME: usize = 6;
 pub const C_RESULT: usize = 7;
+const HEADERS_SIMPLE: [(&str, usize); 5] = [
+    ("Time", C_TIME),
+    ("Program", C_PROC),
+    ("What happened", C_GLYPH),
+    ("Where", C_DIR),
+    ("Result", C_RESULT),
+];
 const HEADERS: [(&str, usize); 6] = [
     ("Time", C_TIME),
     ("Process", C_PROC),
@@ -39,21 +46,33 @@ const HEADERS: [(&str, usize); 6] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Layout {
     pub chars: [u16; COLS],
+    /// Simple mode: no PID column, plain words for the operation and the result.
+    pub simple: bool,
 }
 
 /// Characters of the fixed columns and the gaps between them (two characters between columns).
 const FIXED: [u16; COLS] = [12, 18, 7, 1, 11, 0, 0, 26];
 const FIXED_WIDTH_CHARS: usize = 12 + 2 + 18 + 2 + 7 + 2 + 1 + 2 + 11 + 2 + 2 + 26;
+/// Simple mode: time, program, icon, plain words (22), result (28); the PID column is gone.
+const FIXED_SIMPLE: [u16; COLS] = [12, 18, 0, 1, 22, 0, 0, 28];
+const FIXED_WIDTH_CHARS_SIMPLE: usize = 12 + 2 + 18 + 2 + 3 + 22 + 2 + 2 + 28;
 
 impl Layout {
     pub fn for_width(width_chars: usize) -> Self {
-        let mut chars = FIXED;
-        let path = width_chars
-            .saturating_sub(FIXED_WIDTH_CHARS)
-            .clamp(10, 1000) as u16;
+        Self::for_mode(width_chars, false)
+    }
+
+    pub fn for_mode(width_chars: usize, simple: bool) -> Self {
+        let mut chars = if simple { FIXED_SIMPLE } else { FIXED };
+        let fixed = if simple {
+            FIXED_WIDTH_CHARS_SIMPLE
+        } else {
+            FIXED_WIDTH_CHARS
+        };
+        let path = width_chars.saturating_sub(fixed).clamp(10, 1000) as u16;
         chars[C_DIR] = path;
         chars[C_NAME] = path;
-        Layout { chars }
+        Layout { chars, simple }
     }
 
     /// Characters available to the whole path (directory plus name).
@@ -178,11 +197,17 @@ fn format_row<G>(cells: &mut [Cell<G>; COLS], r: &RowData, l: &Layout) {
         r.process.as_deref().unwrap_or("?"),
         usize::from(l.chars[C_PROC]),
     );
-    let _ = write!(cells[C_PID].text, "{}", r.pid);
+    if !l.simple {
+        let _ = write!(cells[C_PID].text, "{}", r.pid);
+    }
     cells[C_GLYPH]
         .text
         .push(theme::event_icon(r.kind, r.op).icon.glyph());
-    cells[C_OP].text.push_str(r.op.as_str());
+    cells[C_OP].text.push_str(if l.simple {
+        crate::plain::what(r.kind, r.op)
+    } else {
+        r.op.as_str()
+    });
     match r.path.as_deref() {
         Some(p) => push_path(cells, p, l.path_chars()),
         None => cells[C_NAME].text.push_str("(unresolved)"),
@@ -191,7 +216,12 @@ fn format_row<G>(cells: &mut [Cell<G>; COLS], r: &RowData, l: &Layout) {
         let t = &mut cells[C_RESULT].text;
         t.push_str(theme::FAIL_MARK);
         t.push(' ');
-        ellipsize_middle_into(t, r.result.as_str(), usize::from(l.chars[C_RESULT]) - 2);
+        let text = if l.simple {
+            crate::plain::result(r.result.as_str())
+        } else {
+            r.result.as_str()
+        };
+        ellipsize_middle_into(t, text, usize::from(l.chars[C_RESULT]) - 2);
     }
 }
 
@@ -250,6 +280,8 @@ pub struct Table {
     /// Stay on the newest rows as events arrive. A jump to a moment turns it off; scrolling back
     /// to the bottom or `scroll_to_end` turns it on.
     follow: bool,
+    /// Simple mode (plain words, no PID column).
+    pub simple: bool,
 }
 
 impl Table {
@@ -264,6 +296,7 @@ impl Table {
             pending_offset: None,
             viewport_h: 400.0,
             follow: true,
+            simple: true,
         }
     }
 
@@ -293,7 +326,7 @@ impl Table {
         }
         let cw = ui.fonts_mut(|f| f.glyph_width(&self.font, 'M'));
         let width = ui.available_width();
-        let layout = Layout::for_width(((width - 2.0 * theme::CELL_PAD) / cw) as usize);
+        let layout = Layout::for_mode(((width - 2.0 * theme::CELL_PAD) / cw) as usize, self.simple);
         self.cache.set_layout(layout);
 
         // Header: secondary text on the raised surface.
@@ -306,7 +339,12 @@ impl Table {
             cw,
             &layout,
         );
-        for (title, col) in HEADERS {
+        let headers: &[(&str, usize)] = if self.simple {
+            &HEADERS_SIMPLE
+        } else {
+            &HEADERS
+        };
+        for &(title, col) in headers {
             ui.painter().text(
                 pos2(g.x(col), hrect.center().y),
                 egui::Align2::LEFT_CENTER,
@@ -356,12 +394,29 @@ impl Table {
             // The icon says what the event does; hovering it says so in words.
             if let Some(pos) = resp.hover_pos() {
                 let row = ((pos.y - rect.top()) / theme::ROW_HEIGHT).floor().max(0.0) as usize;
-                if let Some(r) = row.checked_sub(first).and_then(|k| self.rows.get(k))
-                    && pos.x >= g.x(C_GLYPH) - 4.0
-                    && pos.x <= g.x(C_GLYPH) + 2.5 * cw
-                {
-                    resp.clone()
-                        .on_hover_text(theme::icon_tooltip(r.kind, r.op));
+                if let Some(r) = row.checked_sub(first).and_then(|k| self.rows.get(k)) {
+                    let in_what_col = pos.x >= g.x(C_GLYPH) - 4.0
+                        && pos.x <= g.x(C_GLYPH) + if self.simple { 25.0 } else { 2.5 } * cw;
+                    if in_what_col {
+                        // Both names, always: the plain words and the raw operation.
+                        let tip = if self.simple {
+                            format!(
+                                "{}\n{} ({})",
+                                crate::plain::what(r.kind, r.op),
+                                theme::icon_tooltip(r.kind, r.op),
+                                r.op.as_str()
+                            )
+                        } else {
+                            theme::icon_tooltip(r.kind, r.op).to_string()
+                        };
+                        resp.clone().on_hover_text(tip);
+                    } else if self.simple && !r.result.is_empty() && pos.x >= g.x(C_RESULT) {
+                        resp.clone().on_hover_text(format!(
+                            "{}\n{}",
+                            crate::plain::result(r.result.as_str()),
+                            r.result.as_str()
+                        ));
+                    }
                 }
             }
             for (k, r) in self.rows.iter().enumerate() {
@@ -431,7 +486,11 @@ impl Geometry {
         xs[C_TIME] = left;
         xs[C_PROC] = xs[C_TIME] + step(C_TIME);
         xs[C_PID] = xs[C_PROC] + step(C_PROC);
-        xs[C_GLYPH] = xs[C_PID] + step(C_PID);
+        xs[C_GLYPH] = if l.simple {
+            xs[C_PROC] + step(C_PROC)
+        } else {
+            xs[C_PID] + step(C_PID)
+        };
         xs[C_OP] = xs[C_GLYPH] + 3.0 * cw;
         xs[C_DIR] = xs[C_OP] + step(C_OP);
         xs[C_NAME] = xs[C_DIR];
@@ -602,6 +661,19 @@ mod tests {
         assert!(c[C_DIR].text.starts_with("C:\\Users") && c[C_DIR].text.ends_with('\\'));
         assert_eq!(c[C_RESULT].text, "✕ OBJECT_NAME_NOT_FOUND");
         assert_eq!(c[C_TIME].text.len(), 12);
+    }
+
+    #[test]
+    fn simple_mode_uses_plain_words_and_has_no_pid() {
+        let view = state(10);
+        let mut rows = Vec::new();
+        view.fill_rows(0, 10, &mut rows);
+        let mut cache: RowCache<()> = RowCache::new(16, Layout::for_mode(200, true));
+        let (i, _) = cache.lookup(&rows[7]);
+        let c = cache.cells(i);
+        assert_eq!(c[C_OP].text, "Changed registry value");
+        assert!(c[C_PID].text.is_empty());
+        assert_eq!(c[C_RESULT].text, "✕ Not found");
     }
 
     #[test]

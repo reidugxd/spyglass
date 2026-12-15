@@ -8,6 +8,7 @@ mod app;
 mod bench;
 mod engine;
 mod fonts;
+mod plain;
 mod responsive;
 mod savedialog;
 mod shot;
@@ -98,6 +99,10 @@ struct Args {
     /// Window size in points, e.g. 800x600 (screenshots and layout checks).
     #[arg(long, hide = true, value_name = "WxH")]
     window_size: Option<String>,
+
+    /// Start in Advanced mode (screenshots; the saved choice comes with the settings file).
+    #[arg(long, hide = true)]
+    advanced: bool,
 
     /// Force the UI scale (pixels per point), e.g. 1.5.
     #[arg(long, hide = true)]
@@ -192,6 +197,7 @@ fn main() -> eframe::Result {
         .unwrap_or([1280.0, 760.0]);
     let shot = args.screenshot.clone();
     let ppp = args.ppp;
+    let advanced = args.advanced;
     let viewport = eframe::egui::ViewportBuilder::default()
         .with_title("Spyglass")
         .with_inner_size(size)
@@ -220,6 +226,9 @@ fn main() -> eframe::Result {
                 cc.egui_ctx.set_pixels_per_point(p);
             }
             let mut a = app::App::new(app_engine, minimized, legend, strip_detail);
+            if advanced {
+                a.set_simple(false);
+            }
             a.shot = shot.map(|p| shot::Shot::new(p, 25));
             Ok(Box::new(a))
         }),
