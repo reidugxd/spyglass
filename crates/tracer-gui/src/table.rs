@@ -11,11 +11,15 @@
 //! file or key name in primary text) | result (a cross and the status for failures only).
 
 use crate::theme::{self, P};
-use eframe::egui::{self, Color32, FontId, Rect, Sense, pos2, vec2};
+use eframe::egui::{self, Color32, FontId, Rect, RichText, Sense, pos2, vec2};
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::sync::Arc;
 use tracer_view::style::{ellipsize_middle_into, time_of_day_into};
 use tracer_view::{RowData, Shared, lock};
+
+/// Draws the context menu of a row: the row, the text of the clicked cell, the selection.
+pub type RowMenu<'a> = dyn FnMut(&mut egui::Ui, &RowData, &str, &BTreeSet<u64>) + 'a;
 
 pub const COLS: usize = 8;
 pub const C_TIME: usize = 0;
@@ -48,6 +52,8 @@ pub struct Layout {
     pub chars: [u16; COLS],
     /// Simple mode: no PID column, plain words for the operation and the result.
     pub simple: bool,
+    pub hide_time: bool,
+    pub hide_pid: bool,
 }
 
 /// Characters of the fixed columns and the gaps between them (two characters between columns).
@@ -63,16 +69,33 @@ impl Layout {
     }
 
     pub fn for_mode(width_chars: usize, simple: bool) -> Self {
+        Self::for_view(width_chars, simple, false, false)
+    }
+
+    pub fn for_view(width_chars: usize, simple: bool, hide_time: bool, hide_pid: bool) -> Self {
         let mut chars = if simple { FIXED_SIMPLE } else { FIXED };
         let fixed = if simple {
             FIXED_WIDTH_CHARS_SIMPLE
         } else {
             FIXED_WIDTH_CHARS
         };
+        let fixed =
+            fixed - if hide_time { 14 } else { 0 } - if hide_pid && !simple { 9 } else { 0 };
+        if hide_time {
+            chars[C_TIME] = 0;
+        }
+        if hide_pid {
+            chars[C_PID] = 0;
+        }
         let path = width_chars.saturating_sub(fixed).clamp(10, 1000) as u16;
         chars[C_DIR] = path;
         chars[C_NAME] = path;
-        Layout { chars, simple }
+        Layout {
+            chars,
+            simple,
+            hide_time,
+            hide_pid,
+        }
     }
 
     /// Characters available to the whole path (directory plus name).
@@ -191,13 +214,15 @@ fn format_row<G>(cells: &mut [Cell<G>; COLS], r: &RowData, l: &Layout) {
         c.text.clear();
         c.galley = None;
     }
-    time_of_day_into(&mut cells[C_TIME].text, r.ts);
+    if l.chars[C_TIME] > 0 {
+        time_of_day_into(&mut cells[C_TIME].text, r.ts);
+    }
     ellipsize_middle_into(
         &mut cells[C_PROC].text,
         r.process.as_deref().unwrap_or("?"),
         usize::from(l.chars[C_PROC]),
     );
-    if !l.simple {
+    if l.chars[C_PID] > 0 {
         let _ = write!(cells[C_PID].text, "{}", r.pid);
     }
     cells[C_GLYPH]
@@ -275,6 +300,11 @@ pub struct Table {
     icon_font: FontId,
     /// The selected row (a sequence number; rows never change once stored).
     pub selected: Option<u64>,
+    /// Every selected row (Ctrl/Shift click); `selected` is the one the drawer shows.
+    pub multi: BTreeSet<u64>,
+    anchor_row: Option<usize>,
+    menu_row: Option<RowData>,
+    menu_cell: String,
     pending_offset: Option<f32>,
     viewport_h: f32,
     /// Stay on the newest rows as events arrive. A jump to a moment turns it off; scrolling back
@@ -282,6 +312,9 @@ pub struct Table {
     follow: bool,
     /// Simple mode (plain words, no PID column).
     pub simple: bool,
+    /// Columns the user hid from the header menu.
+    pub hide_time: bool,
+    pub hide_pid: bool,
 }
 
 impl Table {
@@ -293,16 +326,27 @@ impl Table {
             font: theme::mono_font(),
             icon_font: theme::icon_font(theme::ROW_ICON_SIZE),
             selected: None,
+            multi: BTreeSet::new(),
+            anchor_row: None,
+            menu_row: None,
+            menu_cell: String::new(),
             pending_offset: None,
             viewport_h: 400.0,
             follow: true,
             simple: true,
+            hide_time: false,
+            hide_pid: false,
         }
     }
 
     #[cfg(test)]
     pub fn cache_stats(&self) -> (u64, u64) {
         (self.cache.hits, self.cache.misses)
+    }
+
+    /// The first row drawn last frame (screenshots only).
+    pub fn first_row(&self) -> Option<RowData> {
+        self.rows.first().cloned()
     }
 
     /// Scrolls so that `row` (an index into the filtered view) is in the middle of the table.
@@ -318,7 +362,13 @@ impl Table {
         self.follow = true;
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, view: &Shared) -> TableOut {
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &Shared,
+        bookmarks: &BTreeSet<u64>,
+        menu: &mut RowMenu<'_>,
+    ) -> TableOut {
         let ppp = ui.ctx().pixels_per_point();
         if (ppp - self.ppp).abs() > f32::EPSILON {
             self.ppp = ppp;
@@ -326,12 +376,40 @@ impl Table {
         }
         let cw = ui.fonts_mut(|f| f.glyph_width(&self.font, 'M'));
         let width = ui.available_width();
-        let layout = Layout::for_mode(((width - 2.0 * theme::CELL_PAD) / cw) as usize, self.simple);
+        let layout = Layout::for_view(
+            ((width - 2.0 * theme::CELL_PAD) / cw) as usize,
+            self.simple,
+            self.hide_time,
+            self.hide_pid,
+        );
         self.cache.set_layout(layout);
 
         // Header: secondary text on the raised surface.
-        let (hrect, _) =
-            ui.allocate_exact_size(vec2(width, theme::ROW_HEIGHT + 6.0), Sense::hover());
+        let (hrect, hresp) =
+            ui.allocate_exact_size(vec2(width, theme::ROW_HEIGHT + 6.0), Sense::click());
+        hresp.context_menu(|ui| {
+            ui.label(RichText::new("Columns").color(P.secondary));
+            let mut t = !self.hide_time;
+            if ui.checkbox(&mut t, "Time").changed() {
+                self.hide_time = !t;
+            }
+            ui.add_enabled_ui(!self.simple, |ui| {
+                let mut p = !self.hide_pid;
+                if ui
+                    .checkbox(&mut p, "PID")
+                    .on_disabled_hover_text("Switch to Advanced to show the PID")
+                    .changed()
+                {
+                    self.hide_pid = !p;
+                }
+            });
+            ui.separator();
+            if ui.button("Reset columns").clicked() {
+                self.hide_time = false;
+                self.hide_pid = false;
+                ui.close();
+            }
+        });
         ui.painter().rect_filled(hrect, 0.0, P.raised);
         let g = Geometry::new(
             hrect.left() + theme::CELL_PAD,
@@ -345,6 +423,9 @@ impl Table {
             &HEADERS
         };
         for &(title, col) in headers {
+            if (col == C_TIME && self.hide_time) || (col == C_PID && self.hide_pid) {
+                continue;
+            }
             ui.painter().text(
                 pos2(g.x(col), hrect.center().y),
                 egui::Align2::LEFT_CENTER,
@@ -372,18 +453,74 @@ impl Table {
             let n = last.saturating_sub(first);
             self.cache.ensure_slots(n * 2);
             lock(view).fill_rows(first, n, &mut self.rows);
-            if resp.clicked()
+            let mods = ui.input(|i| i.modifiers);
+            if (resp.clicked() || resp.secondary_clicked())
                 && let Some(pos) = resp.interact_pointer_pos()
             {
                 let row = ((pos.y - rect.top()) / theme::ROW_HEIGHT).floor().max(0.0) as usize;
-                out.clicked = row
+                let hit = row
                     .checked_sub(first)
                     .and_then(|k| self.rows.get(k))
-                    .map(|r| r.seq);
-                if out.clicked.is_some() {
-                    self.selected = out.clicked;
+                    .map(|r| (r.seq, r.clone()));
+                if let Some((seq, data)) = hit {
+                    if resp.secondary_clicked() {
+                        // A right-click on a row outside the selection selects just that row.
+                        if !self.multi.contains(&seq) {
+                            self.multi.clear();
+                            self.multi.insert(seq);
+                            self.anchor_row = Some(row);
+                        }
+                        let simple = self.simple;
+                        let cols: &[usize] = if simple {
+                            &[C_TIME, C_PROC, C_GLYPH, C_DIR, C_RESULT]
+                        } else {
+                            &[C_TIME, C_PROC, C_PID, C_GLYPH, C_DIR, C_RESULT]
+                        };
+                        let col = cols
+                            .iter()
+                            .copied()
+                            .rev()
+                            .find(|&c| g.x(c) <= pos.x)
+                            .unwrap_or(C_TIME);
+                        self.menu_cell = match col {
+                            C_DIR => data.path.as_deref().unwrap_or("").to_owned(),
+                            C_RESULT => data.result.as_str().to_owned(),
+                            C_PROC => data.process.as_deref().unwrap_or("").to_owned(),
+                            _ => {
+                                let (s, _) = self.cache.lookup(&data);
+                                let c = if col == C_GLYPH { C_OP } else { col };
+                                self.cache.cells(s)[c].text.clone()
+                            }
+                        };
+                        self.menu_row = Some(data);
+                    } else if mods.command {
+                        if !self.multi.remove(&seq) {
+                            self.multi.insert(seq);
+                        }
+                        self.anchor_row = Some(row);
+                    } else if mods.shift && self.anchor_row.is_some() {
+                        let a = self.anchor_row.unwrap_or(row);
+                        let (lo, hi) = (a.min(row), a.max(row));
+                        let mut span = Vec::new();
+                        lock(view).fill_rows(lo, (hi - lo + 1).min(20_000), &mut span);
+                        self.multi.clear();
+                        self.multi.extend(span.iter().map(|r| r.seq));
+                    } else {
+                        self.multi.clear();
+                        self.multi.insert(seq);
+                        self.anchor_row = Some(row);
+                    }
+                    self.selected = Some(seq);
+                    if resp.clicked() {
+                        out.clicked = Some(seq);
+                    }
                 }
             }
+            resp.context_menu(|ui| {
+                if let Some(r) = &self.menu_row {
+                    menu(ui, r, &self.menu_cell, &self.multi);
+                }
+            });
             let painter = ui.painter();
             let g = Geometry::new(
                 rect.left() + theme::CELL_PAD,
@@ -421,9 +558,19 @@ impl Table {
             }
             for (k, r) in self.rows.iter().enumerate() {
                 let y = rect.top() + (first + k) as f32 * theme::ROW_HEIGHT;
-                if self.selected == Some(r.seq) {
-                    let row_rect =
-                        Rect::from_min_size(pos2(rect.left(), y), vec2(width, theme::ROW_HEIGHT));
+                let row_rect =
+                    Rect::from_min_size(pos2(rect.left(), y), vec2(width, theme::ROW_HEIGHT));
+                if r.highlight {
+                    painter.rect_filled(row_rect, 0.0, P.highlight);
+                }
+                if bookmarks.contains(&r.seq) {
+                    painter.circle_filled(
+                        pos2(rect.left() + 6.0, y + theme::ROW_HEIGHT / 2.0),
+                        3.0,
+                        P.accent,
+                    );
+                }
+                if self.multi.contains(&r.seq) || self.selected == Some(r.seq) {
                     painter.rect_filled(row_rect, 0.0, P.selected);
                     painter.rect_filled(
                         Rect::from_min_size(
@@ -481,7 +628,13 @@ struct Geometry {
 
 impl Geometry {
     fn new(left: f32, right: f32, cw: f32, l: &Layout) -> Self {
-        let step = |c: usize| (f32::from(l.chars[c]) + 2.0) * cw;
+        let step = |c: usize| {
+            if l.chars[c] == 0 && (c == C_TIME || c == C_PID) {
+                0.0
+            } else {
+                (f32::from(l.chars[c]) + 2.0) * cw
+            }
+        };
         let mut xs = [0.0; COLS];
         xs[C_TIME] = left;
         xs[C_PROC] = xs[C_TIME] + step(C_TIME);
@@ -733,7 +886,7 @@ mod tests {
         let frame = |table: &mut Table| {
             count(|| {
                 let mut out = ctx.run_ui(input(), |ui| {
-                    table.show(ui, &shared);
+                    table.show(ui, &shared, &BTreeSet::new(), &mut |_, _, _, _| {});
                 });
                 out.textures_delta.clear();
             })

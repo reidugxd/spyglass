@@ -4,14 +4,18 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![warn(clippy::undocumented_unsafe_blocks)]
 
+mod actions;
 mod app;
 mod bench;
+mod crosshair;
 mod engine;
 mod fonts;
 mod plain;
 mod responsive;
 mod savedialog;
+mod settings;
 mod shot;
+mod signer;
 mod strip;
 mod synth;
 mod table;
@@ -65,8 +69,8 @@ struct Args {
     preload: Option<usize>,
 
     /// Event store budget in MB (default 150).
-    #[arg(long, hide = true, value_name = "MB", default_value_t = 150)]
-    store_mb: usize,
+    #[arg(long, hide = true, value_name = "MB")]
+    store_mb: Option<usize>,
 
     /// Measurement aid: write milestones and per-second CPU/frame times as JSON lines to FILE.
     #[arg(long, hide = true, value_name = "FILE")]
@@ -100,9 +104,25 @@ struct Args {
     #[arg(long, hide = true, value_name = "WxH")]
     window_size: Option<String>,
 
+    /// Do not read or write the settings file (screenshots, measurements and tests use this).
+    #[arg(long, hide = true)]
+    no_settings: bool,
+
+    /// Use this settings file instead of %APPDATA%\Spyglass\settings.toml.
+    #[arg(long, hide = true, value_name = "FILE")]
+    settings_file: Option<PathBuf>,
+
+    /// Show the first-run tour now.
+    #[arg(long, hide = true)]
+    tour: bool,
+
     /// Start in Advanced mode (screenshots; the saved choice comes with the settings file).
     #[arg(long, hide = true)]
     advanced: bool,
+
+    /// Screenshots: a few filter chips and the row menu drawn open.
+    #[arg(long, hide = true)]
+    demo_menu: bool,
 
     /// Force the UI scale (pixels per point), e.g. 1.5.
     #[arg(long, hide = true)]
@@ -147,6 +167,26 @@ fn main() -> eframe::Result {
         b.spawn_sampler();
     }
 
+    // Demos, screenshots and measurements never touch the user's settings.
+    let persist = !(args.no_settings
+        || args.demo
+        || args.screenshot.is_some()
+        || args.bench_log.is_some()
+        || args.synthetic.is_some()
+        || args.preload.is_some());
+    let settings_path = if persist {
+        args.settings_file
+            .clone()
+            .or_else(settings::Settings::default_path)
+    } else {
+        None
+    };
+    let settings = settings_path
+        .as_deref()
+        .map(settings::Settings::load)
+        .unwrap_or_default();
+    let store_mb = args.store_mb.unwrap_or(settings.store_mb);
+
     let mut targets = args.procs.clone();
     if args.demo && targets.is_empty() {
         targets = vec!["discord.exe".to_owned(), "steam.exe".to_owned()];
@@ -163,7 +203,7 @@ fn main() -> eframe::Result {
     };
     let engine = engine::Engine::new(
         engine::Settings {
-            store_bytes: args.store_mb.saturating_mul(1024 * 1024),
+            store_bytes: store_mb.saturating_mul(1024 * 1024),
             capture,
             targets,
             demo: args.demo,
@@ -198,6 +238,8 @@ fn main() -> eframe::Result {
     let shot = args.screenshot.clone();
     let ppp = args.ppp;
     let advanced = args.advanced;
+    let force_tour = args.tour;
+    let demo_menu = args.demo_menu;
     let viewport = eframe::egui::ViewportBuilder::default()
         .with_title("Spyglass")
         .with_inner_size(size)
@@ -226,8 +268,12 @@ fn main() -> eframe::Result {
                 cc.egui_ctx.set_pixels_per_point(p);
             }
             let mut a = app::App::new(app_engine, minimized, legend, strip_detail);
+            a.configure(settings.clone(), settings_path.clone(), force_tour);
             if advanced {
                 a.set_simple(false);
+            }
+            if demo_menu {
+                a.demo_setup();
             }
             a.shot = shot.map(|p| shot::Shot::new(p, 25));
             Ok(Box::new(a))

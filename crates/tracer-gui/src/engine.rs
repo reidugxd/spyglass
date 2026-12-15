@@ -341,6 +341,29 @@ impl Engine {
         self.refilter();
     }
 
+    /// Applies any edit to the view filter (rules, time range) off the UI thread.
+    pub fn edit_filter(&self, f: impl FnOnce(&mut tracer_view::ViewFilter)) {
+        let repaint = Arc::clone(&self.repaint);
+        edit_filter_async(&self.shared, f, move || repaint.request());
+    }
+
+    /// Also watch the descendants of the targets.
+    pub fn children(&self) -> bool {
+        self.capture_cfg.lock().is_ok_and(|c| c.children)
+    }
+
+    pub fn set_children(&self, on: bool) {
+        let targets = self.targets.lock().map(|t| t.clone()).unwrap_or_default();
+        if let Ok(mut c) = self.capture_cfg.lock() {
+            c.children = on;
+        }
+        if let Ok(g) = self.capture.lock()
+            && let Some(c) = g.as_ref()
+        {
+            c.set_procs(ProcFilter::new(&targets), on);
+        }
+    }
+
     pub fn toggle_kind(&self, kind: Kind) {
         let repaint = Arc::clone(&self.repaint);
         edit_filter_async(

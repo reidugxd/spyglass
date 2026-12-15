@@ -20,12 +20,23 @@ use tracer_view::{Shared, lock};
 const TICKS_PER_BUCKET: i64 = BUCKET_MS * 10_000;
 const AXIS_HEIGHT: f32 = 18.0;
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct StripOut {
+    /// Something chosen in the strip's right-click menu.
+    pub act: Option<StripAct>,
     /// The FILETIME of the clicked cell (its middle).
     pub clicked: Option<i64>,
     /// The strip has something to advance: heat in view, or a recording in progress.
     pub active: bool,
+}
+
+/// What the strip's context menu asks the window to do (`ts` is a FILETIME).
+#[derive(Debug, Clone, PartialEq)]
+pub enum StripAct {
+    JumpHere(i64),
+    OnlyRange(i64),
+    TopPrograms(i64),
+    StopWatching(String),
 }
 
 pub struct Strip {
@@ -35,6 +46,7 @@ pub struct Strip {
     recorded: Vec<bool>,
     /// The moment the table was last jumped to, marked on the strip while it is in view.
     pub marker: Option<i64>,
+    menu_at: Option<(i64, usize)>,
     /// Show each 250 ms cell's own rate instead of the one-second average (kept for the session).
     pub detail: bool,
 }
@@ -47,6 +59,7 @@ impl Strip {
             spans: Vec::new(),
             recorded: Vec::with_capacity(BUCKETS),
             marker: None,
+            menu_at: None,
             detail: false,
         }
     }
@@ -225,6 +238,46 @@ impl Strip {
             active,
             ..StripOut::default()
         };
+        if resp.secondary_clicked()
+            && let Some(pos) = resp.interact_pointer_pos()
+        {
+            let lane = ((pos.y - top) / (theme::LANE_HEIGHT + theme::LANE_GAP)).floor();
+            self.menu_at = bucket_at(pos.x, x0, cw)
+                .filter(|_| lane >= 0.0 && (lane as usize) < lanes)
+                .map(|k| {
+                    (
+                        bucket_start(now_filetime, k) + TICKS_PER_BUCKET / 2,
+                        lane as usize,
+                    )
+                });
+        }
+        let menu_at = self.menu_at;
+        let labels = &self.labels;
+        resp.context_menu(|ui| {
+            let Some((ts, lane)) = menu_at else {
+                ui.label("Right-click a moment in a lane");
+                return;
+            };
+            if ui.button("Jump table here").clicked() {
+                out.act = Some(StripAct::JumpHere(ts));
+                ui.close();
+            }
+            if ui.button("Show only this time range").clicked() {
+                out.act = Some(StripAct::OnlyRange(ts));
+                ui.close();
+            }
+            if ui.button("Top programs in this moment").clicked() {
+                out.act = Some(StripAct::TopPrograms(ts));
+                ui.close();
+            }
+            if let Some(label) = labels.get(lane)
+                && label != "All processes"
+                && ui.button(format!("Stop watching {label}")).clicked()
+            {
+                out.act = Some(StripAct::StopWatching(label.clone()));
+                ui.close();
+            }
+        });
         if let Some(pos) = resp.hover_pos() {
             let lane = ((pos.y - top) / (theme::LANE_HEIGHT + theme::LANE_GAP)).floor();
             if let Some(k) = bucket_at(pos.x, x0, cw)

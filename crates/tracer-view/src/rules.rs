@@ -120,10 +120,10 @@ impl RuleSet {
 
     /// Does the event stay in the view?
     pub fn passes<E: EventView>(&self, e: &E) -> bool {
-        if let Some(ts) = e.timestamp() {
-            if self.not_before.is_some_and(|t| ts < t) || self.not_after.is_some_and(|t| ts > t) {
-                return false;
-            }
+        if let Some(ts) = e.timestamp()
+            && (self.not_before.is_some_and(|t| ts < t) || self.not_after.is_some_and(|t| ts > t))
+        {
+            return false;
         }
         for r in &self.rules {
             match r.action {

@@ -780,6 +780,56 @@ impl ViewState {
         (rank + k).min(self.visible_len().saturating_sub(1))
     }
 
+    /// Row (among the visible, matching ones) of the event with sequence number `seq`; `None` when
+    /// the filter hides it or it has been evicted. Bookmarks use it to jump.
+    pub fn rank_for_seq(&self, seq: u64) -> Option<usize> {
+        let mut rank = 0usize;
+        for (c, chunk) in self.index.iter().zip(self.store.sealed()) {
+            if seq >= chunk.end_seq() {
+                rank += c.matches.len();
+                continue;
+            }
+            if seq < chunk.first_seq() {
+                return None;
+            }
+            let local = (seq - chunk.first_seq()) as u32;
+            return c.matches.binary_search(&local).ok().map(|k| rank + k);
+        }
+        let tail = self.store.tail();
+        if seq < tail.first_seq() {
+            return None;
+        }
+        let local = (seq - tail.first_seq()) as u32;
+        self.tail_matches
+            .binary_search(&local)
+            .ok()
+            .map(|k| rank + k)
+    }
+
+    /// The busiest programs among ALL stored events (no filter) with `from <= ts <= to`: the answer to
+    /// "what was going on at this moment". One pass over the store, about 1 ms per 100k events.
+    pub fn top_processes_between(&self, from: i64, to: i64, limit: usize) -> Vec<(String, u64)> {
+        let mut counts: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+        let mut visit = |chunk: &crate::packed::Chunk| {
+            for i in 0..chunk.len() {
+                let e = chunk.get(i);
+                if (from..=to).contains(&e.ts()) {
+                    *counts
+                        .entry(e.process().unwrap_or("?").to_owned())
+                        .or_insert(0) += 1;
+                }
+            }
+        };
+        for chunk in self.store.sealed() {
+            visit(chunk);
+        }
+        visit(self.store.tail());
+        let mut v: Vec<(String, u64)> = counts.into_iter().collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        v.truncate(limit);
+        v
+    }
+
     /// Changes the event store budget (a user setting); the oldest chunks go at once if needed.
     pub fn set_store_budget(&mut self, bytes: usize) {
         let evicted_chunks = self.store.set_budget(bytes);

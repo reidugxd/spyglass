@@ -8,9 +8,14 @@ use crate::strip::Strip;
 use crate::table::Table;
 use crate::{savedialog, theme};
 use eframe::egui::{self, Align, Color32, Layout, Margin, RichText, Sense, TextEdit, vec2};
-use std::sync::Arc;
+use rowmenu::{Act, Dialog};
+use std::collections::BTreeSet;
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+mod keys;
+mod rowmenu;
+mod tour;
 use theme::P;
 use tracer_engine::model::Kind;
 use tracer_view::lock;
@@ -41,6 +46,20 @@ pub struct App {
     query_text: String,
     at_bottom: bool,
     pub shot: Option<crate::shot::Shot>,
+    rules_undo: Vec<tracer_view::rules::RuleSet>,
+    bookmarks: BTreeSet<u64>,
+    dialogs: Vec<Dialog>,
+    outbox: Arc<Mutex<Vec<Dialog>>>,
+    vt_confirmed: bool,
+    demo_menu: bool,
+    focus_search: bool,
+    tour: Option<usize>,
+    settings_path: Option<std::path::PathBuf>,
+    saved: crate::settings::Settings,
+    tour_done: bool,
+    picking: bool,
+    pick_box: tour::PickBox,
+    filters_open: bool,
     snap: Snap,
     pub simple: bool,
     advanced_flags: (bool, bool, bool),
@@ -53,6 +72,7 @@ struct Snap {
     synthetic: bool,
     targets: Vec<String>,
     ids: Vec<usize>,
+    rules: tracer_view::rules::RuleSet,
     kinds: tracer_view::KindSet,
     failures_only: bool,
     show_ok: bool,
@@ -122,6 +142,20 @@ impl App {
             query_text: String::new(),
             at_bottom: true,
             shot: None,
+            rules_undo: Vec::new(),
+            bookmarks: BTreeSet::new(),
+            dialogs: Vec::new(),
+            outbox: Arc::new(Mutex::new(Vec::new())),
+            vt_confirmed: false,
+            demo_menu: false,
+            focus_search: false,
+            tour: None,
+            settings_path: None,
+            saved: crate::settings::Settings::default(),
+            tour_done: true,
+            picking: false,
+            pick_box: Arc::new(Mutex::new(None)),
+            filters_open: false,
             advanced_flags: (false, false, false),
             simple: true,
             stats_snap: Default::default(),
@@ -131,6 +165,7 @@ impl App {
                 synthetic: false,
                 targets: Vec::new(),
                 ids: Vec::new(),
+                rules: Default::default(),
                 failures_only: false,
                 show_ok: false,
                 show_paging: false,
@@ -154,7 +189,7 @@ impl App {
                 P.secondary,
             ),
             Phase::Running => (format!("Recording {timer}"), P.text),
-            Phase::Failed(e) => (e.clone(), P.text),
+            Phase::Failed(e) => (tour::plain_error(e), P.text),
             Phase::DeclinedUac => (
                 "Administrator approval was declined. Capture needs it; the rest still works."
                     .to_owned(),
@@ -219,6 +254,7 @@ impl App {
             Item::pinned().right().flex(110.0, 520.0), // 3 state text
             Item::fixed(4).right(),                    // 4 pause / resume
             Item::pinned().right(),                    // 5 start / stop
+            Item::fixed(2).right(),                    // 6 help
         ];
         responsive::row(self, ui, &items, Self::target_item);
     }
@@ -227,14 +263,18 @@ impl App {
         let in_menu = placed == Placed::Menu;
         match i {
             0 => {
-                if ui
-                    .button(RichText::new("⌖").font(theme::mono_font()))
-                    .on_hover_text("Pick a running process")
-                    .clicked()
-                {
-                    self.picker_open = true;
-                    self.engine.load_processes();
-                }
+                let r = ui.menu_button(RichText::new("⌖").font(theme::mono_font()), |ui| {
+                    if ui.button("Pick a window").clicked() {
+                        self.start_pick();
+                        ui.close();
+                    }
+                    if ui.button("Choose from list…").clicked() {
+                        self.picker_open = true;
+                        self.engine.load_processes();
+                        ui.close();
+                    }
+                });
+                r.response.on_hover_text("Choose a program to watch");
             }
             1 => {
                 let targets = self.snap.targets.clone();
@@ -247,7 +287,41 @@ impl App {
                         }
                         continue;
                     }
-                    ui.label(RichText::new(t).font(theme::bold_font(14.0)));
+                    let chip = ui.add(
+                        egui::Label::new(RichText::new(t).font(theme::bold_font(14.0)))
+                            .sense(Sense::click()),
+                    );
+                    let ctx = ui.ctx().clone();
+                    chip.context_menu(|ui| {
+                        if ui.button("Remove").clicked() {
+                            remove = Some(n);
+                            ui.close();
+                        }
+                        let mut kids = self.engine.children();
+                        if ui.checkbox(&mut kids, "Include child processes").changed() {
+                            self.engine.set_children(kids);
+                        }
+                        if ui.button("Show only this target").clicked() {
+                            self.apply(
+                                &ctx,
+                                vec![Act::Rule(
+                                    tracer_view::rules::Action::Include,
+                                    tracer_view::rules::Field::Program(t.clone()),
+                                )],
+                            );
+                            ui.close();
+                        }
+                        if ui.button("Program details").clicked() {
+                            self.apply(
+                                &ctx,
+                                vec![Act::ProgramDetails {
+                                    pid: 0,
+                                    name: t.clone(),
+                                }],
+                            );
+                            ui.close();
+                        }
+                    });
                     if ui
                         .add(egui::Button::new(RichText::new("✕").color(P.secondary)).frame(false))
                         .on_hover_text("Remove this target")
@@ -269,19 +343,26 @@ impl App {
             }
             4 => {
                 let paused = lock(&self.engine.shared).is_paused();
-                if ui.button(if paused { "Resume" } else { "Pause" }).clicked() {
+                if ui
+                    .button(if paused { "Resume" } else { "Pause" })
+                    .on_hover_text("Space")
+                    .clicked()
+                {
                     let mut g = lock(&self.engine.shared);
                     g.toggle_pause();
                     self.engine.repaint.set_paused(g.is_paused());
                     ui.close();
                 }
             }
+            6 => self.help_menu(ui),
             _ => {
                 if self.snap.capturing {
-                    if ui.button("Stop").clicked() {
+                    if ui.button("Stop").on_hover_text("Ctrl+E").clicked() {
                         self.engine.stop_capture(false);
                     }
-                } else if !self.snap.synthetic && ui.button("Start capture").clicked() {
+                } else if !self.snap.synthetic
+                    && ui.button("Start capture").on_hover_text("Ctrl+E").clicked()
+                {
                     if self.engine.elevated {
                         self.engine.start_capture();
                     } else {
@@ -326,6 +407,50 @@ impl App {
 
     // ---- filter row ------------------------------------------------------------------------
 
+    /// Applies the saved choices; with a path, later changes are written back to it.
+    pub fn configure(
+        &mut self,
+        s: crate::settings::Settings,
+        path: Option<std::path::PathBuf>,
+        force_tour: bool,
+    ) {
+        self.set_simple(s.simple);
+        self.table.hide_time = s.hide_time_column;
+        self.table.hide_pid = s.hide_pid_column;
+        self.strip.detail |= s.strip_detail;
+        self.tour_done = s.tour_done || (path.is_none() && !force_tour);
+        self.vt_confirmed = s.virustotal_confirmed;
+        if force_tour || (path.is_some() && !s.tour_done) {
+            self.tour = Some(0);
+        }
+        self.saved = self.current_settings();
+        self.settings_path = path;
+    }
+
+    fn current_settings(&self) -> crate::settings::Settings {
+        crate::settings::Settings {
+            simple: self.simple,
+            hide_time_column: self.table.hide_time,
+            hide_pid_column: self.table.hide_pid,
+            strip_detail: self.strip.detail,
+            store_mb: self.engine.store_mb.load(Relaxed),
+            tour_done: self.tour_done,
+            virustotal_confirmed: self.vt_confirmed,
+        }
+    }
+
+    /// Writes the settings when a choice changed (rare, so no debounce is needed).
+    fn save_settings(&mut self) {
+        let Some(path) = &self.settings_path else {
+            return;
+        };
+        let now = self.current_settings();
+        if now != self.saved {
+            let _ = now.save(path);
+            self.saved = now;
+        }
+    }
+
     /// Switches between Simple and Advanced. Simple hides paging I/O, unresolved events and
     /// successful key opens; the Advanced choices are kept and come back.
     pub fn set_simple(&mut self, simple: bool) {
@@ -363,6 +488,7 @@ impl App {
             self.snap.show_ok = f.show_ok_open_key;
             self.snap.show_paging = f.show_paging;
             self.snap.hide_unresolved = f.hide_unresolved;
+            self.snap.rules = f.rules.clone();
         }
         // Priority: the higher the number, the earlier an item moves into the "More" menu.
         // Simple mode shows only the kind toggles, the search box and "Only problems".
@@ -465,6 +591,14 @@ impl App {
                         .desired_width(w)
                         .font(theme::mono_font()),
                 );
+                let edit = edit.on_hover_text("Search (Ctrl+F). Esc clears it.");
+                if std::mem::take(&mut self.focus_search) {
+                    edit.request_focus();
+                }
+                if edit.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    self.query_text.clear();
+                    self.engine.set_query("");
+                }
                 if edit.changed() {
                     self.engine.set_query(&self.query_text);
                 }
@@ -530,10 +664,12 @@ impl App {
                 }
             }
             8 => {
-                if ui.button("Clear").clicked() {
-                    lock(&self.engine.shared).clear();
-                    self.table.selected = None;
-                    self.strip.marker = None;
+                if ui
+                    .button("Clear")
+                    .on_hover_text("Clear the display (Ctrl+X)")
+                    .clicked()
+                {
+                    self.clear_display();
                     ui.close();
                 }
             }
@@ -843,11 +979,40 @@ impl App {
                 .size_range(260.0..=900.0)
                 .show(ui, |ui| self.details(ui));
         }
-        let mut table_out = Default::default();
+        if !self.snap.rules.is_empty() {
+            egui::Panel::top("chips")
+                .frame(bar(P.base, theme::BAR_PAD_X, 2))
+                .show_separator_line(false)
+                .show(ui, |ui| self.chips_bar(ui));
+        }
+        let mut table_out = crate::table::TableOut::default();
+        let mut acts: Vec<Act> = Vec::new();
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(P.base))
-            .show(ui, |ui| table_out = self.table.show(ui, &shared));
+            .show(ui, |ui| {
+                if self.empty_state(ui) {
+                    table_out.at_bottom = true;
+                    return;
+                }
+                let mctx = rowmenu::MenuCtx {
+                    targets: &self.snap.targets,
+                    bookmarks: &self.bookmarks,
+                    simple: self.simple,
+                };
+                table_out =
+                    self.table
+                        .show(ui, &shared, &self.bookmarks, &mut |ui, r, cell, sel| {
+                            rowmenu::row_menu(ui, r, cell, sel, &mctx, &mut acts)
+                        })
+            });
+        if !acts.is_empty() {
+            let ctx = ui.ctx().clone();
+            self.apply(&ctx, acts);
+        }
         self.at_bottom = table_out.at_bottom;
+        if let Some(act) = strip_out.act.take() {
+            self.strip_act(act);
+        }
         if let Some(ts) = strip_out.clicked {
             let row = lock(&shared).rank_for_ts(ts);
             self.table.scroll_to_row(row);
@@ -1049,6 +1214,10 @@ impl eframe::App for App {
                 b.frame(frame.info().cpu_usage);
             }
         }
+        self.shortcuts(ui.ctx());
+        if self.filters_open {
+            self.filters_window(ui.ctx());
+        }
         if let Some(s) = self.shot.as_mut() {
             s.frame(ui.ctx());
         }
@@ -1068,6 +1237,13 @@ impl eframe::App for App {
         self.layout(ui, now);
         if self.picker_open {
             self.picker(ui.ctx());
+        }
+        self.dialogs(ui.ctx());
+        self.pick_ui(ui.ctx());
+        self.save_settings();
+        self.tour_window(ui.ctx());
+        if self.demo_menu {
+            self.demo_menu_area(ui.ctx());
         }
         if self.legend_open {
             self.legend(ui.ctx());

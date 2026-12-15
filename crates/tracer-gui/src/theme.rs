@@ -25,6 +25,8 @@ pub struct Palette {
     pub raised: Color32,
     /// The selected row (kept dark enough for secondary text to stay at WCAG AA).
     pub selected: Color32,
+    /// A row a highlight rule marks (a quiet teal tone, away from the heat ramp).
+    pub highlight: Color32,
     /// A button at rest, under the pointer and pressed.
     pub control: Color32,
     pub control_hover: Color32,
@@ -49,6 +51,7 @@ pub const P: Palette = Palette {
     base: rgb(0x0A1020),
     raised: rgb(0x111A2E),
     selected: rgb(0x18243D),
+    highlight: rgb(0x16302B),
     control: rgb(0x1D2B49),
     control_hover: rgb(0x27395E),
     control_active: rgb(0x314670),
@@ -529,6 +532,7 @@ mod tests {
                 ("base", P.base),
                 ("raised", P.raised),
                 ("selected", P.selected),
+                ("highlight", P.highlight),
             ] {
                 let c = contrast(fg, bg);
                 assert!(c >= 4.5, "{name} on {bn}: {c:.2}:1");
@@ -680,6 +684,7 @@ mod tests {
                 ("base", P.base),
                 ("raised", P.raised),
                 ("selected", P.selected),
+                ("highlight", P.highlight),
             ] {
                 assert!(
                     contrast(c, bg) >= 4.5,
