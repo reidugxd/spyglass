@@ -50,6 +50,14 @@ pub enum Op {
     DeleteKey,
     SetValue,
     DeleteValue,
+    /// A connection was started (TCP connect attempt, or a failed one: `detail.failed`).
+    Connect,
+    /// An inbound connection was accepted / an established connection was reported.
+    Accept,
+    /// Bytes sent to a remote address, summed per connection per second.
+    Send,
+    /// Bytes received from a remote address, summed per connection per second.
+    Recv,
 }
 
 impl Op {
@@ -71,6 +79,10 @@ impl Op {
             Op::DeleteKey => "DeleteKey",
             Op::SetValue => "SetValue",
             Op::DeleteValue => "DeleteValue",
+            Op::Connect => "Connect",
+            Op::Accept => "Accept",
+            Op::Send => "Send",
+            Op::Recv => "Recv",
         }
     }
 }

@@ -12,6 +12,7 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+tracer-geo = { path = "../tracer-geo" }
 
 [dev-dependencies]
 windows.workspace = true

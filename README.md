@@ -161,3 +161,9 @@ cargo test -q --release -p tracer-engine --test decode_ceiling -- --ignored --no
 
 Documents: `CLAUDE.md` (brief and current state), `docs/ARCHITECTURE.md`, `docs/ETW-NOTES.md` (what was observed on this machine, with
 numbers), `docs/BENCHMARKS.md`.
+
+## Network (metadata only) and credits
+
+`-o net` (on by default in the window, opt-in in the CLI) adds kind `network` events: Connect, Accept and Send/Recv summed per connection per second, with remote IP, port, the domain the program looked up (from the DNS client), country, network owner and byte counts. Packet contents are never seen. Country and network owner come from bundled offline databases; **no IP address is ever sent anywhere**. The country is where the address block is *registered*: CDNs and clouds blur it.
+
+**IP Geolocation by DB-IP** (https://db-ip.com): IP to Country Lite and IP to ASN Lite, licensed CC BY 4.0.

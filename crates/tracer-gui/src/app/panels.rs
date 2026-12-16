@@ -1,0 +1,213 @@
+//! Windows of M8: the per-program Internet view, the Alerts list, Settings and About.
+
+use super::{App, bar, number};
+use crate::theme::{self, P};
+use eframe::egui::{self, Align, Layout, RichText};
+use tracer_engine::alerts::Severity;
+use tracer_view::lock;
+
+fn mb(bytes: u64) -> String {
+    if bytes >= 1_048_576 {
+        format!("{:.1} MB", bytes as f64 / 1_048_576.0)
+    } else if bytes >= 1024 {
+        format!("{:.0} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+pub fn severity_color(s: Severity) -> egui::Color32 {
+    match s {
+        Severity::Info => P.secondary,
+        Severity::Low => P.text,
+        Severity::Medium => theme::P.accent,
+        Severity::High => P.fail,
+    }
+}
+
+impl App {
+    /// Called every frame: remembers newly seen internet users on disk and draws the open windows.
+    pub(super) fn panels(&mut self, ctx: &egui::Context) {
+        let gen_now = lock(&self.engine.shared).insights.alert_generation();
+        if gen_now != self.seen_alert_gen {
+            self.seen_alert_gen = gen_now;
+            let names = lock(&self.engine.shared).insights.take_new_known();
+            if let (Some(p), false) = (&self.known_path, names.is_empty()) {
+                let _ = crate::settings::append_known_programs(p, &names);
+            }
+        }
+        if self.internet_open {
+            self.internet_window(ctx);
+        }
+        if self.alerts_open {
+            self.alerts_window(ctx);
+        }
+        if self.settings_open {
+            self.settings_window(ctx);
+        }
+        if self.about_open {
+            self.about_window(ctx);
+        }
+    }
+
+    fn internet_window(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        let data = lock(&self.engine.shared).insights.internet();
+        egui::Window::new("Internet")
+            .open(&mut open)
+            .default_size([760.0, 460.0])
+            .frame(bar(P.raised, 14, 12))
+            .show(ctx, |ui| {
+                if data.is_empty() {
+                    ui.label(
+                        RichText::new("No internet activity recorded yet. Start a capture with the Network kind on.")
+                            .color(P.secondary),
+                    );
+                } else {
+                    let names: Vec<&String> = data.iter().map(|(n, _)| n).collect();
+                    if self.internet_prog.as_ref().is_none_or(|p| !names.contains(&p)) {
+                        self.internet_prog = names.first().map(|s| (*s).clone());
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        for (n, hosts) in &data {
+                            let total: u64 = hosts.iter().map(|r| r.bytes_up + r.bytes_down).sum();
+                            let on = self.internet_prog.as_ref() == Some(n);
+                            if ui.selectable_label(on, format!("{n}  ({})", mb(total))).clicked() {
+                                self.internet_prog = Some(n.clone());
+                            }
+                        }
+                    });
+                    ui.separator();
+                    let hosts = data
+                        .iter()
+                        .find(|(n, _)| Some(n) == self.internet_prog.as_ref())
+                        .map(|(_, h)| h.as_slice())
+                        .unwrap_or(&[]);
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(330.0).show(ui, |ui| {
+                        egui::Grid::new("internet-grid").striped(false).num_columns(6).spacing([16.0, 4.0]).show(ui, |ui| {
+                            for h in ["Where", "Country", "Network owner", "Sent", "Received", "First seen"] {
+                                ui.label(RichText::new(h).color(P.secondary));
+                            }
+                            ui.end_row();
+                            for r in hosts {
+                                ui.label(RichText::new(&r.host).font(theme::mono_font()));
+                                ui.label(r.country.as_deref().unwrap_or("?"))
+                                    .on_hover_text("The country where this IP address block is registered. CDNs and clouds serve users in many countries, so this is not where the server is.");
+                                ui.label(r.org.as_deref().unwrap_or(""));
+                                ui.label(mb(r.bytes_up));
+                                ui.label(mb(r.bytes_down));
+                                let mut t = String::new();
+                                tracer_view::style::time_of_day_into(&mut t, r.first_seen);
+                                ui.label(RichText::new(t).font(theme::mono_font()).color(P.secondary));
+                                ui.end_row();
+                            }
+                        });
+                    });
+                }
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!(
+                        "Country = where the address is registered (not where the server is). {} ({})",
+                        tracer_geo::ATTRIBUTION,
+                        tracer_geo::ATTRIBUTION_URL
+                    ))
+                    .color(P.secondary),
+                );
+            });
+        if !open {
+            self.internet_open = false;
+        }
+    }
+
+    fn alerts_window(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        let alerts: Vec<_> = lock(&self.engine.shared).insights.alerts().to_vec();
+        self.alerts_read = alerts.len();
+        egui::Window::new("Alerts")
+            .open(&mut open)
+            .default_size([620.0, 420.0])
+            .frame(bar(P.raised, 14, 12))
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new("Unusual is not the same as harmful. Each alert says what happened and why it might matter.")
+                        .color(P.secondary),
+                );
+                ui.add_space(6.0);
+                if alerts.is_empty() {
+                    ui.label("Nothing unusual so far.");
+                }
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    for a in alerts.iter().rev() {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(a.severity.as_str().to_uppercase())
+                                    .font(theme::mono_font())
+                                    .color(severity_color(a.severity)),
+                            );
+                            ui.label(RichText::new(&a.title).font(theme::bold_font(14.0)));
+                            if let Some(t) = a.attack {
+                                ui.label(RichText::new(t).color(P.secondary)).on_hover_text("MITRE ATT&CK technique");
+                            }
+                        });
+                        ui.label(&a.why);
+                        ui.add_space(8.0);
+                    }
+                });
+            });
+        if !open {
+            self.alerts_open = false;
+        }
+    }
+
+    fn settings_window(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        let known = lock(&self.engine.shared).insights.known_len();
+        egui::Window::new("Settings")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .frame(bar(P.raised, 16, 14))
+            .show(ctx, |ui| {
+                ui.set_max_width(440.0);
+                ui.label(format!("Programs known to have used the internet: {}", number(known as u64)));
+                ui.label(
+                    RichText::new("A program not on this list raises a \"first internet connection\" alert. Only program names are stored, in %APPDATA%\\Spyglass\\known-programs.txt.")
+                        .color(P.secondary),
+                );
+                if ui.button("Forget them all").clicked() {
+                    lock(&self.engine.shared).insights.forget_known();
+                    if let Some(p) = &self.known_path {
+                        let _ = std::fs::remove_file(p);
+                    }
+                }
+            });
+        if !open {
+            self.settings_open = false;
+        }
+    }
+
+    fn about_window(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        egui::Window::new("About Spyglass")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .frame(bar(P.raised, 18, 16))
+            .show(ctx, |ui| {
+                ui.set_max_width(420.0);
+                ui.label(RichText::new(format!("Spyglass {}", env!("CARGO_PKG_VERSION"))).font(theme::bold_font(18.0)));
+                ui.label("Shows what a program does to your files, settings and network. It only observes; it never blocks or changes anything, and it never reads packet contents.");
+                ui.add_space(8.0);
+                ui.label(RichText::new(tracer_geo::ATTRIBUTION).font(theme::bold_font(14.0)));
+                ui.hyperlink_to(tracer_geo::ATTRIBUTION_URL, tracer_geo::ATTRIBUTION_URL);
+                ui.label(
+                    RichText::new("Country and network-owner lookups use the DB-IP Lite databases (CC BY 4.0), bundled with the program. No IP address is ever sent anywhere.")
+                        .color(P.secondary),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |_| {});
+            });
+        if !open {
+            self.about_open = false;
+        }
+    }
+}

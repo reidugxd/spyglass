@@ -26,6 +26,10 @@ pub fn what(kind: Kind, op: Op) -> &'static str {
         Op::DeleteKey => "Deleted registry key",
         Op::SetValue => "Changed registry value",
         Op::DeleteValue => "Deleted registry value",
+        Op::Connect => "Connected to the internet",
+        Op::Accept => "Accepted a connection",
+        Op::Send => "Sent data",
+        Op::Recv => "Received data",
     }
 }
 

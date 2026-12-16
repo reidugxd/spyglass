@@ -95,6 +95,33 @@ pub const KERNEL_REGISTRY: Provider = Provider {
     level: LEVEL_INFORMATION,
 };
 
+/// Microsoft-Windows-Kernel-Network (verified on this machine, docs/ETW-NOTES.md "M8 network"):
+/// keywords IPV4 0x10 and IPV6 0x20. Only metadata is ever used (addresses, ports, byte counts).
+pub const KERNEL_NETWORK: Provider = Provider {
+    name: "Microsoft-Windows-Kernel-Network",
+    guid: GUID::from_u128(0x7DD42A49_5329_4832_8DFD_43D979153A88),
+    keywords: 0x30,
+    event_ids: NETWORK_EVENT_IDS,
+    level: LEVEL_INFORMATION,
+};
+
+/// Kernel-Network events we use. TCPv4 10 send, 11 recv, 12 connect attempt, 13 disconnect, 15 connection
+/// established (accept), 17 connect failed; TCPv6 are those +16 (26, 27, 28, 29, 31); UDP 42/43 (v4)
+/// and 58/59 (v6) send/recv. Retransmit (14/30) and "copied" (18/34) are left out.
+pub const NETWORK_EVENT_IDS: &[u16] = &[10, 11, 12, 13, 15, 17, 26, 27, 28, 29, 31, 42, 43, 58, 59];
+
+/// Microsoft-Windows-DNS-Client, event 3008 (a query completed: QueryName, QueryStatus, QueryResults),
+/// logged by the process that asked. Used only to learn which domain an address belongs to.
+pub const DNS_CLIENT: Provider = Provider {
+    name: "Microsoft-Windows-DNS-Client",
+    guid: GUID::from_u128(0x1C95126E_7EEA_49A9_A3FE_A378B03DDB4D),
+    keywords: 0x8000_0000_0000_0000,
+    event_ids: DNS_EVENT_IDS,
+    level: LEVEL_INFORMATION,
+};
+
+pub const DNS_EVENT_IDS: &[u16] = &[3008];
+
 #[cfg(test)]
 mod tests {
     use super::*;

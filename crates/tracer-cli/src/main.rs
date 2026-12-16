@@ -27,6 +27,8 @@ enum OpKind {
     File,
     #[value(alias = "registry")]
     Reg,
+    #[value(alias = "network")]
+    Net,
 }
 
 /// 1..=4096 MB: 0 would drop every event and a huge budget defeats the point of a budget.
@@ -197,6 +199,7 @@ impl From<OpKind> for tracer_capture::OpKind {
             OpKind::Image => Self::Image,
             OpKind::File => Self::File,
             OpKind::Reg => Self::Reg,
+            OpKind::Net => Self::Net,
         }
     }
 }

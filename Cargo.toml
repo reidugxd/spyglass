@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/etw-core", "crates/tracer-engine", "crates/tracer-capture", "crates/tracer-cli", "crates/tracer-view", "crates/tracer-gui"]
+members = ["crates/etw-core", "crates/tracer-engine", "crates/tracer-capture", "crates/tracer-cli", "crates/tracer-view", "crates/tracer-gui", "crates/tracer-geo"]
 
 [workspace.package]
 version = "0.1.0"
@@ -39,6 +39,8 @@ serde_json = "1.0.157"
 sha2 = "0.11.3"
 toml = "1.2.3"
 egui_kittest = "0.38.1"
+maxminddb = "0.34.0"
+flate2 = "1.1.11"
 thiserror = "2.0.21"
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }

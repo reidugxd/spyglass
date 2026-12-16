@@ -700,3 +700,7 @@ What changed on the hot paths: the toolbars measure their items every frame (an 
 Against section 24 (p99 1.11 ms at 10k/s, 1.41 ms at 50k/s) the frame p99 is about 0.3-0.6 ms higher; still far under the 8 ms target. Probable cause: the per-frame measuring pass of the toolbars (caching the measured widths would remove it; not done). Idle is unchanged at 0.00 %. The table hot path still allocates nothing once warm (the existing allocation test passes). The `--synthetic` process CPU (10-25 % of a core in the `sec` lines) includes the feed generator thread and was not compared with section 24 (different method); do not read it as a regression or an improvement.
 
 Rule filtering cost was NOT measured on 1M events (the 50 ms filter-rebuild target applies to a rule change too); rules are checked per event without the string memo the query terms use. Open item.
+
+## 27. M8 step 1: network (2026-12-16, release CLI, elevated, no remote session)
+
+`spyglass.exe -o proc,image,file,reg,net --json --stats -d 25 > nul` while `cargo build -p tracer-geo` and three `curl`s ran: 349,297 events (13.9k/s), **channel dropped=0, ETW lost=0**, decode 2.35 us/event, peak queue 11.6 MB, working set 38 MB, peak 54.9 MB (about 20 MB of that is the decompressed DB-IP tables, loaded on the first network event only; a run without `net` never loads them). This is one run, not the full `bench.ps1 stress` gate; the formal gate is in M8 step 5. Offline lookup test: 8.8.8.8 -> US, AS15169 Google.

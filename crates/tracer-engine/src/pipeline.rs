@@ -3,7 +3,7 @@
 use crate::attribution::{Attribution, SecondSummary};
 use crate::filter::{Early, PathFilter, ProcFilter, ProcessScope};
 use crate::model::{Event, Kind};
-use crate::normalize::{file, normalize, registry};
+use crate::normalize::{file, network, normalize, registry};
 use crate::state::file::TableSizes;
 use crate::state::process::GRACE;
 use crate::state::registry::KeySizes;
@@ -239,6 +239,10 @@ pub fn provider_short_name(g: &etw_core::GUID) -> &'static str {
         "File"
     } else if *g == KERNEL_REGISTRY.guid {
         "Registry"
+    } else if *g == etw_core::provider::KERNEL_NETWORK.guid {
+        "Network"
+    } else if *g == etw_core::provider::DNS_CLIENT.guid {
+        "DNS"
     } else {
         "Other"
     }
@@ -422,9 +426,15 @@ impl Worker {
             && ev.id() == file::EVT_OPERATION_END
             && peek_pointer(&ev.user_data, ev.pointer_size())
                 .is_some_and(|irp| self.state.files.pending.contains(irp));
+        // Kernel-Network logs most events under System (4); the owner is the payload PID.
+        let owner = if ev.provider() == etw_core::provider::KERNEL_NETWORK.guid {
+            network::payload_pid(&ev.user_data).unwrap_or_else(|| ev.pid())
+        } else {
+            ev.pid()
+        };
         if ev.provider() != KERNEL_PROCESS.guid
             && !completes_pending
-            && self.scope.early(ev.pid(), &self.state.processes) == Early::Skip
+            && self.scope.early(owner, &self.state.processes) == Early::Skip
             && !self.learns(ev)
         {
             // A Close can be logged under another process (System, the cache manager) than the
@@ -633,6 +643,7 @@ impl Worker {
 
     /// Housekeeping (process grace period, tombstones, pending-create timeouts).
     pub fn purge(&mut self, now: Instant, out: &mut dyn FnMut(Output)) {
+        network::flush_finished(&mut self.state, network::now_filetime());
         self.state.processes.purge(now, GRACE);
         self.scope.purge(now);
         self.state.maintain(now);
@@ -642,6 +653,10 @@ impl Worker {
     /// End of input: emit whatever is still pending and record the table sizes.
     pub fn finish(&mut self, out: &mut dyn FnMut(Output)) {
         self.state.flush_pending(Instant::now());
+        for (k, b) in self.state.net.flush_all() {
+            let e = network::bucket_event(&self.state, &k, &b);
+            self.state.queue.push(e);
+        }
         self.drain_queue(out);
         self.stats.tables = self.state.sizes();
         self.stats.keys = self.state.key_sizes();

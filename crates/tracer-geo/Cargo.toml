@@ -1,0 +1,11 @@
+[package]
+name = "tracer-geo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Offline IP geolocation for Spyglass: bundled DB-IP Lite country and ASN databases (CC BY 4.0). No network access, ever."
+
+[dependencies]
+maxminddb.workspace = true
+flate2.workspace = true

@@ -14,17 +14,19 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 mod keys;
+mod panels;
 mod rowmenu;
 mod tour;
 use theme::P;
 use tracer_engine::model::Kind;
 use tracer_view::lock;
 
-const KINDS: [(Kind, &str); 4] = [
+const KINDS: [(Kind, &str); 5] = [
     (Kind::Process, "processes"),
     (Kind::Image, "images (DLLs)"),
     (Kind::File, "files"),
     (Kind::Registry, "registry"),
+    (Kind::Network, "network"),
 ];
 const STORE_PRESETS_MB: [usize; 3] = [64, 150, 512];
 
@@ -54,6 +56,14 @@ pub struct App {
     vt_confirmed: bool,
     demo_menu: bool,
     focus_search: bool,
+    internet_open: bool,
+    alerts_open: bool,
+    settings_open: bool,
+    about_open: bool,
+    internet_prog: Option<String>,
+    alerts_read: usize,
+    seen_alert_gen: u64,
+    known_path: Option<std::path::PathBuf>,
     tour: Option<usize>,
     settings_path: Option<std::path::PathBuf>,
     saved: crate::settings::Settings,
@@ -151,6 +161,14 @@ impl App {
             vt_confirmed: false,
             demo_menu: false,
             focus_search: false,
+            internet_open: false,
+            alerts_open: false,
+            settings_open: false,
+            about_open: false,
+            internet_prog: None,
+            alerts_read: 0,
+            seen_alert_gen: 0,
+            known_path: None,
             tour: None,
             settings_path: None,
             saved: crate::settings::Settings::default(),
@@ -257,6 +275,8 @@ impl App {
             Item::fixed(4).right(),                    // 4 pause / resume
             Item::pinned().right(),                    // 5 start / stop
             Item::fixed(2).right(),                    // 6 help
+            Item::fixed(7).right(),                    // 7 internet
+            Item::fixed(1).right(),                    // 8 alerts
         ];
         responsive::row(self, ui, &items, Self::target_item);
     }
@@ -357,6 +377,25 @@ impl App {
                 }
             }
             6 => self.help_menu(ui),
+            7 => {
+                if toggle(ui, self.internet_open, "Internet") {
+                    self.internet_open = !self.internet_open;
+                    ui.close();
+                }
+            }
+            8 => {
+                let total = lock(&self.engine.shared).insights.alerts().len();
+                let unread = total.saturating_sub(self.alerts_read);
+                let label = if unread > 0 {
+                    RichText::new(format!("Alerts ({unread})")).color(P.accent)
+                } else {
+                    RichText::new("Alerts")
+                };
+                if toggle(ui, self.alerts_open, label) {
+                    self.alerts_open = !self.alerts_open;
+                    ui.close();
+                }
+            }
             _ => {
                 if self.snap.capturing {
                     if ui.button("Stop").on_hover_text("Ctrl+E").clicked() {
@@ -425,6 +464,12 @@ impl App {
         self.vt_confirmed = s.virustotal_confirmed;
         if force_tour || (path.is_some() && !s.tour_done) {
             self.tour = Some(0);
+        }
+        if let Some(p) = &path {
+            let known = p.with_file_name("known-programs.txt");
+            let names = crate::settings::load_known_programs(&known);
+            lock(&self.engine.shared).insights = tracer_view::insights::Insights::with_known(names);
+            self.known_path = Some(known);
         }
         self.saved = self.current_settings();
         self.settings_path = path;
@@ -1253,6 +1298,7 @@ impl eframe::App for App {
         }
         self.dialogs(ui.ctx());
         self.pick_ui(ui.ctx());
+        self.panels(ui.ctx());
         self.save_settings();
         self.tour_window(ui.ctx());
         if self.demo_menu {

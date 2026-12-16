@@ -11,7 +11,8 @@
 
 use etw_core::consumer::{Counters, EventStream};
 use etw_core::provider::{
-    FILE_EVENT_IDS_NO_STATUS, KERNEL_FILE, KERNEL_PROCESS, KERNEL_REGISTRY, Provider, process_kw,
+    DNS_CLIENT, FILE_EVENT_IDS_NO_STATUS, KERNEL_FILE, KERNEL_NETWORK, KERNEL_PROCESS,
+    KERNEL_REGISTRY, Provider, process_kw,
 };
 use etw_core::session::{
     EtwStats, SessionConfig, list_session_names, query_session_by_name, stop_session_by_name,
@@ -60,6 +61,8 @@ pub enum OpKind {
     Image,
     File,
     Reg,
+    /// Network metadata (Kernel-Network + DNS-Client).
+    Net,
 }
 
 /// How Kernel-File is enabled (see CLAUDE.md section 0: FILEIO always comes with an id filter).
@@ -101,6 +104,10 @@ pub fn providers_for(ops: &[OpKind], file_filter: FileFilter) -> Vec<Provider> {
     if has(OpKind::Reg) {
         v.push(KERNEL_REGISTRY);
     }
+    if has(OpKind::Net) {
+        v.push(KERNEL_NETWORK);
+        v.push(DNS_CLIENT);
+    }
     v
 }
 
@@ -131,7 +138,13 @@ pub struct CaptureConfig {
 impl Default for CaptureConfig {
     fn default() -> Self {
         CaptureConfig {
-            ops: vec![OpKind::Proc, OpKind::Image, OpKind::File, OpKind::Reg],
+            ops: vec![
+                OpKind::Proc,
+                OpKind::Image,
+                OpKind::File,
+                OpKind::Reg,
+                OpKind::Net,
+            ],
             file_filter: FileFilter::Full,
             procs: ProcFilter::default(),
             children: false,
@@ -251,6 +264,7 @@ impl<T: Send + 'static> Capture<T> {
             (OpKind::Image, Kind::Image),
             (OpKind::File, Kind::File),
             (OpKind::Reg, Kind::Registry),
+            (OpKind::Net, Kind::Network),
         ]
         .into_iter()
         .filter(|(op, _)| ops.contains(op))
@@ -438,12 +452,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_ops_enable_all_three_providers() {
+    fn default_ops_enable_every_provider() {
         let p = providers_for(&CaptureConfig::default().ops, FileFilter::Full);
         let names: Vec<_> = p.iter().map(|p| p.name).collect();
         assert_eq!(
             names,
-            [KERNEL_PROCESS.name, KERNEL_FILE.name, KERNEL_REGISTRY.name]
+            [
+                KERNEL_PROCESS.name,
+                KERNEL_FILE.name,
+                KERNEL_REGISTRY.name,
+                KERNEL_NETWORK.name,
+                DNS_CLIENT.name
+            ]
         );
     }
 

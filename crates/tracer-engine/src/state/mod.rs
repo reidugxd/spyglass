@@ -2,6 +2,7 @@
 
 pub mod capped;
 pub mod file;
+pub mod net;
 pub mod process;
 pub mod registry;
 
@@ -25,6 +26,7 @@ pub struct State {
     pub dos: DosDevices,
     pub files: FileState,
     pub registry: KeyTable,
+    pub net: net::NetState,
     /// SID of the user running spyglass: its hive is shown as `HKCU`.
     pub user_sid: Option<String>,
     /// Decode registry value data (`--reg-data`); off by default because traces can leak secrets.
@@ -48,6 +50,7 @@ impl State {
                 pending: PendingCreates::default(),
             },
             registry: KeyTable::new(cap),
+            net: net::NetState::default(),
             user_sid: None,
             reg_data: false,
             queue: Vec::new(),

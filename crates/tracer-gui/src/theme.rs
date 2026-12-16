@@ -111,6 +111,8 @@ pub const FAIL_MARK: &str = "✕";
 
 // ---- icons: what an event DOES ----------------------------------------------------------------
 
+// Some icons are used by later M8 steps (camera, microphone, report, privacy).
+#[allow(dead_code)]
 /// The Phosphor icons the window uses (MIT; `assets/fonts/Phosphor-subset.ttf` holds exactly these
 /// glyphs). Add one here and its codepoint to the subset, nothing else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,11 +133,25 @@ pub enum Icon {
     Dot,
     Cpu,
     Question,
+    Globe,
+    ArrowUp,
+    ArrowDown,
+    PlugsConnected,
+    Camera,
+    Microphone,
+    MapPin,
+    Warning,
+    Bell,
+    HardDrives,
+    EyeSlash,
+    ListBullets,
+    ClipboardText,
+    ShieldWarning,
 }
 
 impl Icon {
     #[cfg(test)]
-    pub const ALL: [Icon; 16] = [
+    pub const ALL: [Icon; 30] = [
         Icon::Play,
         Icon::Stop,
         Icon::PuzzlePiece,
@@ -152,6 +168,20 @@ impl Icon {
         Icon::Dot,
         Icon::Cpu,
         Icon::Question,
+        Icon::Globe,
+        Icon::ArrowUp,
+        Icon::ArrowDown,
+        Icon::PlugsConnected,
+        Icon::Camera,
+        Icon::Microphone,
+        Icon::MapPin,
+        Icon::Warning,
+        Icon::Bell,
+        Icon::HardDrives,
+        Icon::EyeSlash,
+        Icon::ListBullets,
+        Icon::ClipboardText,
+        Icon::ShieldWarning,
     ];
 
     /// The Phosphor name and the codepoint of the glyph in the embedded font.
@@ -173,6 +203,20 @@ impl Icon {
             Icon::Dot => ("dot", '\u{ecde}'),
             Icon::Cpu => ("cpu", '\u{e610}'),
             Icon::Question => ("question", '\u{e3e8}'),
+            Icon::Globe => ("globe", '\u{e288}'),
+            Icon::ArrowUp => ("arrow-up", '\u{e08e}'),
+            Icon::ArrowDown => ("arrow-down", '\u{e03e}'),
+            Icon::PlugsConnected => ("plugs-connected", '\u{eb5a}'),
+            Icon::Camera => ("camera", '\u{e10e}'),
+            Icon::Microphone => ("microphone", '\u{e326}'),
+            Icon::MapPin => ("map-pin", '\u{e316}'),
+            Icon::Warning => ("warning", '\u{e4e0}'),
+            Icon::Bell => ("bell", '\u{e0ce}'),
+            Icon::HardDrives => ("hard-drives", '\u{e2a0}'),
+            Icon::EyeSlash => ("eye-slash", '\u{e224}'),
+            Icon::ListBullets => ("list-bullets", '\u{e2f2}'),
+            Icon::ClipboardText => ("clipboard-text", '\u{e198}'),
+            Icon::ShieldWarning => ("shield-warning", '\u{e412}'),
         }
     }
 
@@ -195,7 +239,7 @@ const fn ev(icon: Icon) -> EventIcon {
 
 /// Every event the normalizers emit: its icon and what it means in plain words. The single source
 /// for the table, the tooltips, the legend and the tests.
-pub const EVENTS: [(Kind, Op, EventIcon, &str); 16] = [
+pub const EVENTS: [(Kind, Op, EventIcon, &str); 20] = [
     (
         Kind::Process,
         Op::Start,
@@ -285,6 +329,30 @@ pub const EVENTS: [(Kind, Op, EventIcon, &str); 16] = [
         ev(Icon::Trash),
         "A registry key was deleted",
     ),
+    (
+        Kind::Network,
+        Op::Connect,
+        ev(Icon::PlugsConnected),
+        "A program connected to a network address",
+    ),
+    (
+        Kind::Network,
+        Op::Accept,
+        ev(Icon::PlugsConnected),
+        "A connection was accepted",
+    ),
+    (
+        Kind::Network,
+        Op::Send,
+        ev(Icon::ArrowUp),
+        "Data was sent over the network",
+    ),
+    (
+        Kind::Network,
+        Op::Recv,
+        ev(Icon::ArrowDown),
+        "Data was received over the network",
+    ),
 ];
 
 /// The neutral dot shown for an operation with no dedicated icon.
@@ -304,7 +372,7 @@ pub fn kind_icon(k: Kind) -> Icon {
         Kind::Image => Icon::PuzzlePiece,
         Kind::File => Icon::File,
         Kind::Registry => Icon::Key,
-        Kind::Network => Icon::Dot,
+        Kind::Network => Icon::Globe,
     }
 }
 
@@ -336,6 +404,10 @@ pub fn op_words(op: Op) -> &'static str {
         Op::DeleteKey => "Delete key",
         Op::SetValue => "Set value",
         Op::DeleteValue => "Delete value",
+        Op::Connect => "Connect",
+        Op::Accept => "Accept",
+        Op::Send => "Send",
+        Op::Recv => "Receive",
     }
 }
 

@@ -6,6 +6,7 @@
 pub mod aggregate;
 pub mod filter;
 pub mod heat;
+pub mod insights;
 pub mod packed;
 pub mod rules;
 pub mod sink;

@@ -1,13 +1,16 @@
 //! One module per provider: raw decoded properties -> `model::Event`.
 
 pub mod file;
+pub mod network;
 pub mod process;
 pub mod registry;
 pub mod status;
 
 use crate::model::Event;
 use crate::state::State;
-use etw_core::provider::{KERNEL_FILE, KERNEL_PROCESS, KERNEL_REGISTRY};
+use etw_core::provider::{
+    DNS_CLIENT, KERNEL_FILE, KERNEL_NETWORK, KERNEL_PROCESS, KERNEL_REGISTRY,
+};
 use etw_core::record::OwnedEvent;
 use etw_core::tdh::Decoded;
 use std::time::Instant;
@@ -21,6 +24,8 @@ pub fn normalize(ev: &OwnedEvent, d: &Decoded, st: &mut State, now: Instant) -> 
         file::normalize(ev, d, st, now)
     } else if ev.provider() == KERNEL_REGISTRY.guid {
         registry::normalize(ev, d, st, now)
+    } else if ev.provider() == KERNEL_NETWORK.guid || ev.provider() == DNS_CLIENT.guid {
+        network::normalize(ev, d, st, now)
     } else {
         None
     }

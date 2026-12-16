@@ -357,6 +357,8 @@ pub struct ViewState {
     /// Newest filter edit; a rebuild whose token differs is obsolete.
     edit_token: Arc<AtomicU64>,
     agg_token: Arc<AtomicU64>,
+    /// Remote hosts per program, bytes written, alerts (M8).
+    pub insights: crate::insights::Insights,
     index_pending: bool,
     /// The filter of the newest edit while its rebuild is still running (`None` otherwise).
     requested: Option<ViewFilter>,
@@ -374,6 +376,7 @@ impl ViewState {
             total_matching: 0,
             agg: Aggregates::default(),
             heat: Heat::new(vec![LaneSpec::all("All processes")]),
+            insights: Default::default(),
             top_procs: Vec::new(),
             top_paths: Vec::new(),
             paused_at: None,
@@ -408,6 +411,7 @@ impl ViewState {
 
     fn push_inner(&mut self, ev: Event) {
         self.total_seen += 1;
+        self.insights.observe(&ev);
         self.rate.count();
         let tail_first = self.store.tail().first_seq();
         let r = self.store.append(ev);
@@ -616,6 +620,7 @@ impl ViewState {
         self.tail_matches.clear();
         self.total_matching = 0;
         self.agg.clear();
+        self.insights.clear();
         self.top_procs.clear();
         self.top_paths.clear();
         if self.paused_at.is_some() {

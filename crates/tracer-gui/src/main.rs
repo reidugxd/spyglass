@@ -144,6 +144,7 @@ fn op_kinds(list: &[String]) -> Vec<OpKind> {
             "image" => Some(OpKind::Image),
             "file" => Some(OpKind::File),
             "reg" | "registry" => Some(OpKind::Reg),
+            "net" | "network" => Some(OpKind::Net),
             _ => None,
         })
         .collect()

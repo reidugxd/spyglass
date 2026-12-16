@@ -16,6 +16,7 @@ etw-core = { path = "../etw-core" }
 tracer-engine = { path = "../tracer-engine" }
 tracer-capture = { path = "../tracer-capture" }
 tracer-view = { path = "../tracer-view" }
+tracer-geo = { path = "../tracer-geo" }
 eframe = { version = "0.38.0", default-features = false, features = ["glow", "default_fonts"] }
 windows.workspace = true
 clap.workspace = true

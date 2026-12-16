@@ -367,3 +367,15 @@ typical (JSON printed) 16.1-17.8 MB peak (the M5 report keeps these two numbers 
   private bytes) is outside the process heap and not identified (the ETW session's buffer count was not recorded).
 - **`--stats` and `--mem-log` fields**: `process heap (OS view)`, `heap compaction`, `filekey:` counters, the container table (len/cap/estimated bytes) and the busiest second with its
   top processes. `--mem-log` lines are described in `crates/tracer-cli/src/memlog.rs`.
+
+## M8 network (2026-12-16, verified live on this machine with `spyglass -o net --raw`)
+
+**Microsoft-Windows-Kernel-Network** `{7DD42A49-5329-4832-8DFD-43D979153A88}`, keywords IPV4 0x10 / IPV6 0x20. Event ids: TCPv4 10 send, 11 recv, 12 connect attempt, 13 disconnect, 14 retransmit, 15 established (opcode ACCEPT), 16 reconnect, 17 connect failed, 18 copied; TCPv6 = +16 (26,27,28,29,30,31,32,34); UDPv4 42 send / 43 recv, 49 failed; UDPv6 58 / 59. Enabled with an event-id filter {10,11,12,13,15,17,26,27,28,29,31,42,43,58,59} (retransmit and "copied" left out).
+Fields (v4 TCP send/recv): `PID size daddr saddr dport sport startime endtime seqnum connid`; UDP has no startime/endtime.
+- The HEADER pid is usually System (4): the owner is the payload `PID` (first property, UInt32). The process filter therefore peeks it before decoding.
+- IPv4 `daddr/saddr` = UInt32 whose little-endian bytes are the octets; IPv6 = 16 bytes in network order. `dport/sport` are UInt16 in NETWORK byte order (443 appears as 47873): swap.
+- For send AND receive, `daddr:dport` is the REMOTE end, `saddr:sport` the local one (seen: recv rows with saddr = 192.168.x.x).
+- Connect/close events are rare compared with send/recv (1 each per short curl); a UDP app (Discord) produced ~1000 send + ~1000 recv events in 8 s, hence the per-connection per-second aggregation.
+- Only sizes and addresses exist; no payload.
+
+**Microsoft-Windows-DNS-Client** `{1C95126E-7EEA-49A9-A3FE-A378B03DDB4D}`, event 3008 (keywords 0x8000000000000000): `QueryName, QueryType, QueryOptions, QueryStatus, QueryResults`, logged under the ASKING process (header pid). `QueryResults` = `;`-separated, CNAMEs prefixed `type: 5 name`, e.g. `type: 5 www.microsoft.com-c-3.edgekey.net;2.17.117.222;`. Spyglass builds (pid, ip) -> QueryName from it.
