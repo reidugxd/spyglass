@@ -1,12 +1,15 @@
 //! Things a context menu does besides filtering (M7.1 step 3): show a file in Explorer, open a key
 //! in Regedit, open the shell's properties dialog, search the web, check a hash on VirusTotal.
 //!
-//! SECURITY RULE: nothing here is ever started elevated. The window may run as administrator (a
-//! capture needs it), and a program or web page started from it would inherit that. So every launch
-//! goes through [`Launcher`], which REFUSES when this process is elevated and hands the caller the
-//! text to show with a Copy button instead. When the process is not elevated, `ShellExecuteExW`
-//! runs the target with the same (limited) token we have. There is deliberately no "open file":
-//! opening a suspicious file is the one thing this tool must never do for you.
+//! SECURITY RULE: nothing is ever started with OUR elevated token. The window may run as
+//! administrator (a capture needs it), and a program or web page started from it would inherit that.
+//! Web pages and Explorer are therefore started by the desktop shell itself (`deelevate`: the child
+//! carries the unelevated shell's token; verified Medium integrity from an elevated process with
+//! `--selftest-launch`). The two exceptions are deliberate: Regedit (it needs administrator rights
+//! to show most keys, and the user asked to see the key) and the Properties dialog (it runs inside
+//! this process and starts nothing). If the shell hand-off fails, the caller gets the text to copy.
+//! There is deliberately no "open file": opening a suspicious file is the one thing this tool must
+//! never do for you.
 //!
 //! Everything that is pure (URL building, hex, regedit path mapping) is tested below; the launches
 //! themselves are checked by hand (they open real windows), see the M7.1 report.
@@ -32,13 +35,9 @@ pub enum Launched {
     },
 }
 
-pub const ELEVATED_WHY: &str = "Spyglass is running as administrator, so it will not start other programs or web pages for you (they would also run as administrator). Copy this and open it yourself.";
-
-/// The only way to start anything. Remembers whether this process is elevated.
+/// The only way to start anything (see the module doc).
 #[derive(Debug, Clone, Copy)]
-pub struct Launcher {
-    pub elevated: bool,
-}
+pub struct Launcher;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -65,71 +64,52 @@ fn shell_execute(verb: &str, file: &str, params: Option<&str>, mask: u32) -> boo
 }
 
 impl Launcher {
-    fn guard(&self, text: &str) -> Option<Launched> {
-        self.elevated.then(|| Launched::Refused {
-            text: text.to_owned(),
-            why: ELEVATED_WHY,
-        })
+    /// Hands `file` to the unelevated desktop shell; a failure becomes a copy dialog.
+    fn via_shell(&self, file: &str, args: Option<&str>, text: &str, why: &'static str) -> Launched {
+        match crate::deelevate::shell_execute_unelevated(file, args) {
+            Ok(()) => Launched::Started,
+            Err(_) => Launched::Refused {
+                text: text.to_owned(),
+                why,
+            },
+        }
     }
 
-    /// Opens a web page in the default browser.
+    /// Opens a web page in the default browser (started by the unelevated shell).
     pub fn open_url(&self, url: &str) -> Launched {
-        if let Some(r) = self.guard(url) {
-            return r;
-        }
         if !(url.starts_with("https://") || url.starts_with("http://")) {
             return Launched::Refused {
                 text: url.to_owned(),
                 why: "Only web addresses are opened from here.",
             };
         }
-        if shell_execute("open", url, None, SEE_MASK_NOASYNC) {
-            Launched::Started
-        } else {
-            Launched::Refused {
-                text: url.to_owned(),
-                why: "Windows could not open the browser.",
-            }
-        }
+        self.via_shell(url, None, url, "Windows could not open the browser.")
     }
 
     /// Explorer with the file selected (`explorer /select,path`): shows it, never opens it.
     pub fn show_in_explorer(&self, path: &str) -> Launched {
-        if let Some(r) = self.guard(path) {
-            return r;
-        }
         let args = format!("/select,\"{path}\"");
-        if shell_execute("open", "explorer.exe", Some(&args), SEE_MASK_NOASYNC) {
-            Launched::Started
-        } else {
-            Launched::Refused {
-                text: path.to_owned(),
-                why: "Windows could not start Explorer.",
-            }
-        }
+        self.via_shell(
+            "explorer.exe",
+            Some(&args),
+            path,
+            "Windows could not start Explorer.",
+        )
     }
 
     /// Explorer showing a folder's contents.
     pub fn open_folder(&self, folder: &str) -> Launched {
-        if let Some(r) = self.guard(folder) {
-            return r;
-        }
         let args = format!("\"{folder}\"");
-        if shell_execute("open", "explorer.exe", Some(&args), SEE_MASK_NOASYNC) {
-            Launched::Started
-        } else {
-            Launched::Refused {
-                text: folder.to_owned(),
-                why: "Windows could not start Explorer.",
-            }
-        }
+        self.via_shell(
+            "explorer.exe",
+            Some(&args),
+            folder,
+            "Windows could not start Explorer.",
+        )
     }
 
-    /// The shell's own Properties dialog for a file or folder.
+    /// The shell's own Properties dialog for a file or folder (in this process; starts nothing).
     pub fn properties(&self, path: &str) -> Launched {
-        if let Some(r) = self.guard(path) {
-            return r;
-        }
         // The properties verb needs COM on the calling thread and the dialog lives on that thread:
         // this runs on a dedicated worker, which stays parked for 30 s so the dialog is not torn
         // down the moment `ShellExecuteExW` returns.
@@ -161,11 +141,9 @@ impl Launcher {
     /// Regedit on `key` (a "HKLM\..." style path as the table shows it). Regedit opens on the key it
     /// last showed, which it reads from ONE value, `HKCU\Software\Microsoft\Windows\CurrentVersion\
     /// Applets\Regedit\LastKey`; this writes that value (the only registry write Spyglass makes)
-    /// and then starts regedit, which asks for administrator rights by itself.
+    /// and then starts regedit, which asks for administrator rights by itself (an elevated window
+    /// gets an elevated Regedit: deliberate, it needs them to show most keys).
     pub fn open_in_regedit(&self, key: &str) -> Launched {
-        if let Some(r) = self.guard(key) {
-            return r;
-        }
         let Some(last) = regedit_last_key(key) else {
             return Launched::Refused {
                 text: key.to_owned(),
@@ -311,22 +289,8 @@ mod tests {
     }
 
     #[test]
-    fn an_elevated_launcher_refuses_everything_and_returns_the_text_to_copy() {
-        let l = Launcher { elevated: true };
-        for r in [
-            l.open_url("https://example.com"),
-            l.show_in_explorer("C:\\a.txt"),
-            l.open_folder("C:\\"),
-            l.properties("C:\\a.txt"),
-            l.open_in_regedit("HKCU\\Software"),
-        ] {
-            assert!(matches!(r, Launched::Refused { why, .. } if why == ELEVATED_WHY));
-        }
-    }
-
-    #[test]
     fn a_non_elevated_launcher_still_refuses_anything_that_is_not_a_web_address() {
-        let l = Launcher { elevated: false };
+        let l = Launcher;
         assert!(matches!(
             l.open_url("file:///C:/Windows/System32/calc.exe"),
             Launched::Refused { .. }

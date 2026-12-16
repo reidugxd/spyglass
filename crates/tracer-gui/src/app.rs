@@ -7,7 +7,7 @@ use crate::responsive::{self, Item, Placed};
 use crate::strip::Strip;
 use crate::table::Table;
 use crate::{savedialog, theme};
-use eframe::egui::{self, Align, Color32, Layout, Margin, RichText, Sense, TextEdit, vec2};
+use eframe::egui::{self, Align, Color32, Layout, Margin, RichText, Sense, TextEdit, pos2, vec2};
 use rowmenu::{Act, Dialog};
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering::Relaxed;
@@ -419,6 +419,7 @@ impl App {
         self.set_simple(s.simple);
         self.table.hide_time = s.hide_time_column;
         self.table.hide_pid = s.hide_pid_column;
+        self.table.cols = [s.columns_simple, s.columns_advanced];
         self.strip.detail |= s.strip_detail;
         self.tour_done = s.tour_done || (path.is_none() && !force_tour);
         self.vt_confirmed = s.virustotal_confirmed;
@@ -434,6 +435,8 @@ impl App {
             simple: self.simple,
             hide_time_column: self.table.hide_time,
             hide_pid_column: self.table.hide_pid,
+            columns_simple: self.table.cols[0],
+            columns_advanced: self.table.cols[1],
             strip_detail: self.strip.detail,
             store_mb: self.engine.store_mb.load(Relaxed),
             tour_done: self.tour_done,
@@ -1136,32 +1139,40 @@ impl App {
                     .auto_shrink([false, false])
                     .show_rows(ui, theme::ROW_HEIGHT, rows.len(), |ui, range| {
                         for p in &rows[range] {
-                            let r = ui.horizontal(|ui| {
-                                ui.add_sized(
-                                    [190.0, theme::ROW_HEIGHT],
-                                    egui::Label::new(
-                                        RichText::new(&p.name).font(theme::mono_font()),
-                                    )
-                                    .truncate(),
-                                );
-                                ui.add_sized(
-                                    [60.0, theme::ROW_HEIGHT],
-                                    egui::Label::new(
-                                        RichText::new(p.pid.to_string())
-                                            .font(theme::mono_font())
-                                            .color(P.secondary),
-                                    ),
-                                );
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(p.path.as_deref().unwrap_or(""))
-                                            .font(theme::mono_font())
-                                            .color(P.secondary),
-                                    )
-                                    .truncate(),
-                                );
+                            // One clickable row painted by hand: a real widget with its own sense
+                            // (the old row was a container re-sensed after the fact, which never
+                            // received the click).
+                            let (rect, resp) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), theme::ROW_HEIGHT),
+                                Sense::click(),
+                            );
+                            resp.widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::Role::Button, true, p.name.as_str())
                             });
-                            if r.response.interact(Sense::click()).clicked() {
+                            if resp.hovered() {
+                                ui.painter().rect_filled(rect, 0.0, P.selected);
+                            }
+                            let font = theme::mono_font();
+                            let mut x = rect.left() + 4.0;
+                            for (text, color, w) in [
+                                (p.name.as_str(), P.text, 190.0),
+                                (&*p.pid.to_string(), P.secondary, 60.0),
+                                (p.path.as_deref().unwrap_or(""), P.secondary, f32::MAX),
+                            ] {
+                                let clip = egui::Rect::from_min_max(
+                                    pos2(x, rect.top()),
+                                    pos2((x + w).min(rect.right()), rect.bottom()),
+                                );
+                                ui.painter().with_clip_rect(clip).text(
+                                    pos2(x, rect.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    text,
+                                    font.clone(),
+                                    color,
+                                );
+                                x += w;
+                            }
+                            if resp.clicked() {
                                 chosen = Some(p.name.clone());
                             }
                         }
@@ -1365,5 +1376,77 @@ mod layout_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod picker_tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    fn app() -> App {
+        let engine = Engine::new(
+            crate::engine::Settings {
+                store_bytes: 4 << 20,
+                capture: tracer_capture::CaptureConfig::default(),
+                targets: vec![],
+                demo: false,
+            },
+            None,
+        );
+        App::new(engine, false, false, false)
+    }
+
+    /// Drives the real UI: ⌖ menu -> "Choose from list…" -> the list loads in the background ->
+    /// typing filters it -> clicking a row adds that program as a target.
+    #[test]
+    fn choosing_a_program_from_the_list_adds_it_as_a_target() {
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1000.0, 600.0))
+            .build_ui_state(
+                |ui, app: &mut App| {
+                    theme::apply(ui.ctx());
+                    app.layout(ui, now_filetime());
+                    if app.picker_open {
+                        app.picker(ui.ctx());
+                    }
+                },
+                app(),
+            );
+        h.run();
+        h.get_by_label("⌖").click();
+        h.run();
+        h.get_by_label("Choose from list…").click();
+        h.run();
+        assert!(h.state().picker_open, "the picker must open");
+        // The list loads on a worker thread, never on the UI thread.
+        let t0 = std::time::Instant::now();
+        while h.state().engine.processes.lock().unwrap().is_none() {
+            assert!(t0.elapsed().as_secs() < 10, "the process list never loaded");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        h.run();
+        let name = {
+            let g = h.state().engine.processes.lock().unwrap();
+            g.as_ref()
+                .unwrap()
+                .iter()
+                .find(|p| p.name.eq_ignore_ascii_case("explorer.exe") || p.name.ends_with(".exe"))
+                .map(|p| p.name.clone())
+                .unwrap()
+        };
+        h.state_mut().picker_filter = name.clone();
+        h.run();
+        h.get_all_by_label(&name)
+            .next()
+            .expect("row is listed")
+            .click();
+        h.run();
+        let t = h.state().engine.targets.lock().unwrap().clone();
+        assert!(
+            t.iter().any(|x| x.eq_ignore_ascii_case(&name)),
+            "clicking {name} must add it, targets: {t:?}"
+        );
     }
 }

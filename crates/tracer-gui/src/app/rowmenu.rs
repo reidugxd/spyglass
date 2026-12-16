@@ -424,9 +424,7 @@ impl App {
     }
 
     fn launcher(&self) -> Launcher {
-        Launcher {
-            elevated: self.engine.elevated,
-        }
+        Launcher
     }
 
     /// Starts something off the UI thread; a refusal becomes a "copy this instead" dialog.

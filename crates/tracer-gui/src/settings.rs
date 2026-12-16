@@ -22,6 +22,10 @@ pub struct Settings {
     pub strip_detail: bool,
     /// Event store budget in MB (one of the presets).
     pub store_mb: usize,
+    /// Column widths in characters (0 = default), in the order time, program, pid, icon, what
+    /// happened, [unused], [unused], result.
+    pub columns_simple: [u16; 8],
+    pub columns_advanced: [u16; 8],
     /// The first-run tour was finished or skipped.
     pub tour_done: bool,
     /// The one-time VirusTotal explanation was confirmed.
@@ -36,6 +40,8 @@ impl Default for Settings {
             hide_pid_column: false,
             strip_detail: false,
             store_mb: 150,
+            columns_simple: [0; 8],
+            columns_advanced: [0; 8],
             tour_done: false,
             virustotal_confirmed: false,
         }

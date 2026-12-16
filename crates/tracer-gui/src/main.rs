@@ -8,6 +8,7 @@ mod actions;
 mod app;
 mod bench;
 mod crosshair;
+mod deelevate;
 mod engine;
 mod fonts;
 mod plain;
@@ -112,6 +113,10 @@ struct Args {
     #[arg(long, hide = true, value_name = "FILE")]
     settings_file: Option<PathBuf>,
 
+    /// Start a harmless helper through the desktop shell and print its integrity level, then exit.
+    #[arg(long, hide = true)]
+    selftest_launch: bool,
+
     /// Show the first-run tour now.
     #[arg(long, hide = true)]
     tour: bool,
@@ -147,6 +152,9 @@ fn op_kinds(list: &[String]) -> Vec<OpKind> {
 fn main() -> eframe::Result {
     let t0 = Instant::now();
     let args = Args::parse();
+    if args.selftest_launch {
+        std::process::exit(deelevate::selftest());
+    }
     tracer_capture::install_panic_hook();
 
     let bench = args

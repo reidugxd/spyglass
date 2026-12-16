@@ -56,12 +56,31 @@ pub struct Layout {
     pub hide_pid: bool,
 }
 
+/// The columns the user can drag (the path column takes what is left).
+pub const RESIZABLE: [usize; 5] = [C_TIME, C_PROC, C_PID, C_OP, C_RESULT];
+const MAX_CHARS: u16 = 80;
+
+/// Narrowest a column may be dragged to.
+pub fn min_chars(col: usize, simple: bool) -> u16 {
+    match col {
+        C_TIME => 8,
+        C_PROC => 8,
+        C_PID => 4,
+        C_OP => {
+            if simple {
+                12
+            } else {
+                6
+            }
+        }
+        _ => 8,
+    }
+}
+
 /// Characters of the fixed columns and the gaps between them (two characters between columns).
 const FIXED: [u16; COLS] = [12, 18, 7, 1, 11, 0, 0, 26];
-const FIXED_WIDTH_CHARS: usize = 12 + 2 + 18 + 2 + 7 + 2 + 1 + 2 + 11 + 2 + 2 + 26;
 /// Simple mode: time, program, icon, plain words (22), result (28); the PID column is gone.
 const FIXED_SIMPLE: [u16; COLS] = [12, 18, 0, 1, 22, 0, 0, 28];
-const FIXED_WIDTH_CHARS_SIMPLE: usize = 12 + 2 + 18 + 2 + 3 + 22 + 2 + 2 + 28;
 
 impl Layout {
     pub fn for_width(width_chars: usize) -> Self {
@@ -71,22 +90,46 @@ impl Layout {
     pub fn for_mode(width_chars: usize, simple: bool) -> Self {
         Self::for_view(width_chars, simple, false, false)
     }
-
     pub fn for_view(width_chars: usize, simple: bool, hide_time: bool, hide_pid: bool) -> Self {
+        Self::for_cols(width_chars, simple, hide_time, hide_pid, &[0; COLS])
+    }
+
+    /// `ov`: the user's column widths in characters (0 = the default), see [`RESIZABLE`].
+    pub fn for_cols(
+        width_chars: usize,
+        simple: bool,
+        hide_time: bool,
+        hide_pid: bool,
+        ov: &[u16; COLS],
+    ) -> Self {
         let mut chars = if simple { FIXED_SIMPLE } else { FIXED };
-        let fixed = if simple {
-            FIXED_WIDTH_CHARS_SIMPLE
-        } else {
-            FIXED_WIDTH_CHARS
-        };
-        let fixed =
-            fixed - if hide_time { 14 } else { 0 } - if hide_pid && !simple { 9 } else { 0 };
+        for c in RESIZABLE {
+            if ov[c] > 0 {
+                chars[c] = ov[c].clamp(min_chars(c, simple), MAX_CHARS);
+            }
+        }
         if hide_time {
             chars[C_TIME] = 0;
         }
-        if hide_pid {
+        if hide_pid || simple {
             chars[C_PID] = 0;
         }
+        let gap = |c: usize| {
+            if chars[c] > 0 {
+                usize::from(chars[c]) + 2
+            } else {
+                0
+            }
+        };
+        // Time, program and pid with their gaps, the icon (1 + 2), the operation, the gap before
+        // the result, and the result itself.
+        let fixed = gap(C_TIME)
+            + gap(C_PROC)
+            + gap(C_PID)
+            + 3
+            + gap(C_OP)
+            + 2
+            + usize::from(chars[C_RESULT]);
         let path = width_chars.saturating_sub(fixed).clamp(10, 1000) as u16;
         chars[C_DIR] = path;
         chars[C_NAME] = path;
@@ -315,6 +358,9 @@ pub struct Table {
     /// Columns the user hid from the header menu.
     pub hide_time: bool,
     pub hide_pid: bool,
+    /// The user's column widths in characters (0 = default): [simple, advanced].
+    pub cols: [[u16; COLS]; 2],
+    drag_acc: f32,
 }
 
 impl Table {
@@ -336,6 +382,8 @@ impl Table {
             simple: true,
             hide_time: false,
             hide_pid: false,
+            cols: [[0; COLS]; 2],
+            drag_acc: 0.0,
         }
     }
 
@@ -350,6 +398,74 @@ impl Table {
         self.multi.clear();
         self.menu_row = None;
         self.anchor_row = None;
+    }
+
+    /// Drag handles on the column borders of the header (drag to resize, double-click to fit).
+    /// Runs once per frame on the header only, never per row.
+    fn resize_handles(
+        &mut self,
+        ui: &mut egui::Ui,
+        hrect: Rect,
+        g: &Geometry,
+        l: &Layout,
+        cw: f32,
+    ) {
+        let mode = usize::from(!self.simple);
+        for col in RESIZABLE {
+            if l.chars[col] == 0 {
+                continue;
+            }
+            let x = if col == C_RESULT {
+                g.x(C_RESULT) - cw
+            } else {
+                g.x(col) + f32::from(l.chars[col]) * cw + cw
+            };
+            let rect = Rect::from_center_size(pos2(x, hrect.center().y), vec2(8.0, hrect.height()));
+            let id = ui.make_persistent_id(("column-resize", col));
+            let resp = ui.interact(rect, id, Sense::click_and_drag());
+            if resp.hovered() || resp.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                ui.painter().line_segment(
+                    [pos2(x, hrect.top() + 4.0), pos2(x, hrect.bottom() - 4.0)],
+                    egui::Stroke::new(1.0, P.secondary),
+                );
+            }
+            if resp.dragged() {
+                let dx = resp.drag_delta().x / cw;
+                self.drag_acc += if col == C_RESULT { -dx } else { dx };
+                let steps = self.drag_acc.trunc();
+                if steps != 0.0 {
+                    self.drag_acc -= steps;
+                    let now = i32::from(l.chars[col]) + steps as i32;
+                    self.cols[mode][col] = now
+                        .clamp(i32::from(min_chars(col, self.simple)), i32::from(MAX_CHARS))
+                        as u16;
+                }
+            } else if resp.drag_stopped() {
+                self.drag_acc = 0.0;
+            }
+            if resp.double_clicked() {
+                let fit = self.fit_chars(col);
+                self.cols[mode][col] = fit;
+            }
+        }
+    }
+
+    /// The width that shows every visible row of `col` whole (and its title).
+    fn fit_chars(&mut self, col: usize) -> u16 {
+        let text_col = col;
+        let mut best = HEADERS
+            .iter()
+            .chain(HEADERS_SIMPLE.iter())
+            .find(|(_, c)| *c == col || (col == C_OP && *c == C_GLYPH))
+            .map_or(0, |(t, _)| t.chars().count());
+        let rows = std::mem::take(&mut self.rows);
+        for r in &rows {
+            let (slot, _) = self.cache.lookup(r);
+            best = best.max(self.cache.cells(slot)[text_col].text.chars().count());
+        }
+        self.rows = rows;
+        (best as u16).clamp(min_chars(col, self.simple), MAX_CHARS)
     }
 
     /// The first row drawn last frame (screenshots only).
@@ -384,11 +500,12 @@ impl Table {
         }
         let cw = ui.fonts_mut(|f| f.glyph_width(&self.font, 'M'));
         let width = ui.available_width();
-        let layout = Layout::for_view(
+        let layout = Layout::for_cols(
             ((width - 2.0 * theme::CELL_PAD) / cw) as usize,
             self.simple,
             self.hide_time,
             self.hide_pid,
+            &self.cols[usize::from(!self.simple)],
         );
         self.cache.set_layout(layout);
 
@@ -442,6 +559,7 @@ impl Table {
                 P.secondary,
             );
         }
+        self.resize_handles(ui, hrect, &g, &layout, cw);
 
         let total = lock(view).visible_len();
         let mut area = egui::ScrollArea::vertical()
@@ -838,6 +956,26 @@ mod tests {
         assert_eq!(c[C_OP].text, "Changed registry value");
         assert!(c[C_PID].text.is_empty());
         assert_eq!(c[C_RESULT].text, "✕ Not found");
+    }
+
+    #[test]
+    fn a_dragged_width_takes_room_from_the_path_and_is_clamped() {
+        let base = Layout::for_cols(200, false, false, false, &[0; COLS]);
+        let mut ov = [0u16; COLS];
+        ov[C_PROC] = 30;
+        let wide = Layout::for_cols(200, false, false, false, &ov);
+        assert_eq!(wide.chars[C_PROC], 30);
+        assert_eq!(wide.path_chars() + 12, base.path_chars());
+        ov[C_PROC] = 1;
+        assert_eq!(
+            Layout::for_cols(200, false, false, false, &ov).chars[C_PROC],
+            min_chars(C_PROC, false)
+        );
+        ov[C_PROC] = 5000;
+        assert_eq!(
+            Layout::for_cols(200, false, false, false, &ov).chars[C_PROC],
+            MAX_CHARS
+        );
     }
 
     #[test]

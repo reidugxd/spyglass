@@ -516,8 +516,18 @@ mod tests {
         assert!(now > 1024 * 1024 && peak >= now, "now={now} peak={peak}");
     }
 
+    /// `vm_summary` reads the address space and then the heaps: two reads, not one instant. A test
+    /// that grows and shrinks the heap by megabytes in between (the compaction test) can make the
+    /// later heap number exceed the earlier private-memory number, which is a property of sampling a
+    /// live, concurrently allocating process, not a bug in the sums. Tests that swing the heap hold
+    /// this lock, and so does the test that compares the two readings.
+    static HEAP_SWINGS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn the_process_heap_can_be_summarized_and_compacted() {
+        let _quiet = HEAP_SWINGS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // The process heap is shared by every test thread, so only properties that other threads
         // cannot change are asserted (no comparisons of sizes before and after).
         let info = process_heap_info().unwrap();
@@ -531,11 +541,14 @@ mod tests {
 
     #[test]
     fn the_address_space_summary_accounts_for_this_process() {
+        let _quiet = HEAP_SWINGS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let v = vm_summary().unwrap();
         assert!(v.private > 0 && v.image > 0 && v.heaps >= 1);
         assert!(
             v.heaps_committed <= v.private,
-            "heap segments are private memory"
+            "heap segments are private memory: {v:?}"
         );
         assert!(v.largest_private_region <= v.private);
     }
