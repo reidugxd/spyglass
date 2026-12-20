@@ -109,6 +109,49 @@ pub fn append_known_programs(path: &Path, names: &[String]) -> std::io::Result<(
     Ok(())
 }
 
+/// The alert allowlist: one `program|rule-id` pair per line (names only, never events).
+pub fn load_allowlist(path: &Path) -> Vec<(String, String)> {
+    std::fs::read_to_string(path)
+        .map(|t| {
+            t.lines()
+                .filter_map(|l| l.trim().split_once('|'))
+                .map(|(p, r)| (p.to_owned(), r.to_owned()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn append_allow(path: &Path, process: &str, rule: &str) -> std::io::Result<()> {
+    append_known_programs(path, &[format!("{process}|{rule}")])
+}
+
+/// Rules from every `*.toml` in a folder (a broken file is skipped and reported by name).
+pub fn load_rules_dir(dir: &Path) -> (Vec<tracer_engine::rules::Rule>, Vec<String>) {
+    let (mut rules, mut bad) = (Vec::new(), Vec::new());
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return (rules, bad);
+    };
+    let mut files: Vec<_> = rd
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("toml"))
+        })
+        .collect();
+    files.sort();
+    for f in files {
+        match std::fs::read_to_string(&f)
+            .map_err(|e| e.to_string())
+            .and_then(|t| tracer_engine::rules::parse(&t))
+        {
+            Ok(r) => rules.extend(r),
+            Err(_) => bad.push(f.display().to_string()),
+        }
+    }
+    (rules, bad)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -174,5 +217,35 @@ mod tests {
         for word in ["path", "bookmark", "event", "process"] {
             assert!(!text.contains(word), "{word} in settings");
         }
+    }
+
+    #[test]
+    fn the_allowlist_round_trips_and_a_missing_file_is_empty() {
+        let p = temp("allow.txt");
+        let _ = std::fs::remove_file(&p);
+        assert!(load_allowlist(&p).is_empty());
+        append_allow(&p, "steam.exe", "persistence-run-key").unwrap();
+        assert_eq!(
+            load_allowlist(&p),
+            [("steam.exe".to_owned(), "persistence-run-key".to_owned())]
+        );
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn user_rule_files_load_and_a_broken_one_is_skipped() {
+        let d = temp("rules-dir");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("a.toml"),
+            "[[rule]]\nid='x'\nseverity='low'\ntitle='t'\nwhy='w'\n",
+        )
+        .unwrap();
+        std::fs::write(d.join("b.toml"), "[[rule\n").unwrap();
+        let (rules, bad) = load_rules_dir(&d);
+        assert_eq!(rules.len(), 1);
+        assert_eq!(bad.len(), 1);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -66,6 +66,7 @@ pub struct App {
     alerts_read: usize,
     seen_alert_gen: u64,
     known_path: Option<std::path::PathBuf>,
+    allow_path: Option<std::path::PathBuf>,
     tour: Option<usize>,
     settings_path: Option<std::path::PathBuf>,
     saved: crate::settings::Settings,
@@ -173,6 +174,7 @@ impl App {
             alerts_read: 0,
             seen_alert_gen: 0,
             known_path: None,
+            allow_path: None,
             tour: None,
             settings_path: None,
             saved: crate::settings::Settings::default(),
@@ -498,7 +500,18 @@ impl App {
         if let Some(p) = &path {
             let known = p.with_file_name("known-programs.txt");
             let names = crate::settings::load_known_programs(&known);
-            lock(&self.engine.shared).insights = tracer_view::insights::Insights::with_known(names);
+            let mut insights = tracer_view::insights::Insights::with_known(names);
+            // User rules and the allowlist (names only), and the signer lookup (never blocks).
+            let (user_rules, _broken) = crate::settings::load_rules_dir(&p.with_file_name("rules"));
+            insights.add_rules(user_rules);
+            let allow_path = p.with_file_name("alert-allowlist.txt");
+            for (proc_name, rule) in crate::settings::load_allowlist(&allow_path) {
+                insights.allow(&proc_name, &rule);
+            }
+            let signers = crate::signer::SignerCache::start();
+            insights.set_signer(Box::new(move |path| signers.lookup(path)));
+            lock(&self.engine.shared).insights = insights;
+            self.allow_path = Some(allow_path);
             self.known_path = Some(known);
             // Windows' own camera/microphone/location record, read-only, off the UI thread.
             let shared = Arc::clone(&self.engine.shared);

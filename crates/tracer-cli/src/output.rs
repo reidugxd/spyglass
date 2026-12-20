@@ -9,6 +9,7 @@ use etw_core::time::filetime_to_local_hms;
 use std::io::{self, BufWriter, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use tracer_engine::alerts::{Alert, AlertEngine};
 use tracer_engine::model::{Event, Kind, Op, SCHEMA_VERSION};
 use tracer_engine::pipeline::{Output, Sink};
 
@@ -37,6 +38,8 @@ pub struct StdoutSink<W: Write> {
     hidden: Arc<AtomicU64>,
     /// Set when writing failed for a reason other than a closed pipe (disk full, ...).
     failed: Arc<AtomicBool>,
+    /// `--alerts`: the rule engine, and whether only alerts are printed (`--alerts-only`).
+    alerts: Option<(AlertEngine, bool)>,
 }
 
 impl StdoutSink<anstream::AutoStream<io::Stdout>> {
@@ -55,6 +58,7 @@ impl<W: Write> StdoutSink<W> {
             broken: false,
             hidden: Arc::new(AtomicU64::new(0)),
             failed: Arc::new(AtomicBool::new(false)),
+            alerts: None,
         };
         if format == Format::Json && !raw {
             let header = format!(
@@ -64,6 +68,12 @@ impl<W: Write> StdoutSink<W> {
             s.write_bytes(header.as_bytes());
         }
         s
+    }
+
+    /// `Some(only)` turns on behavior alerts (`only` = print nothing but the alerts).
+    pub fn with_alerts(mut self, mode: Option<bool>) -> Self {
+        self.alerts = mode.map(|only| (AlertEngine::default(), only));
+        self
     }
 
     /// Number of events hidden from the pretty view (shared so the caller can read it afterwards).
@@ -216,8 +226,40 @@ pub fn pretty_line(e: &Event, style: &Style) -> String {
     line
 }
 
+fn pretty_alert(a: &Alert) -> String {
+    let id = a
+        .attack
+        .as_deref()
+        .map(|t| format!(" [{t}]"))
+        .unwrap_or_default();
+    format!(
+        "! {} {}{id}: {}",
+        a.severity.as_str().to_uppercase(),
+        a.title,
+        a.why
+    )
+}
+
 impl<W: Write> Sink for StdoutSink<W> {
     fn emit(&mut self, out: Output) {
+        let mut only = false;
+        if let Output::Event(e) = &out
+            && let Some((engine, o)) = self.alerts.as_mut()
+        {
+            only = *o;
+            let raised = engine.observe(e);
+            for a in raised {
+                let mut line = match self.format {
+                    Format::Json => a.to_json().to_string(),
+                    Format::Pretty => pretty_alert(&a),
+                };
+                line.push('\n');
+                self.write_bytes(line.as_bytes());
+            }
+        }
+        if only {
+            return;
+        }
         let mut line = match (out, self.format) {
             (Output::Raw(r), _) => r.to_string(),
             (Output::Event(e), Format::Json) => match serde_json::to_string(&e) {

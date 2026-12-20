@@ -22,6 +22,7 @@ cargo build --release
 .\target\release\spyglass.exe -o file --path discord                    # only events whose path contains "discord"
 .\target\release\spyglass.exe -o reg,file --output trace.jsonl -d 60    # JSONL to a file for 60 s
 .\target\release\spyglass.exe --stats -d 10                             # counters at exit (events/s, drops, decode us/event, memory)
+.\target\release\spyglass.exe --alerts-only --json -o proc,image,file,reg,net   # behavior alerts only, as {"kind":"alert"} JSONL
 ```
 
 - On a terminal the output is aligned and colored by kind; failures show their status name. Successful `OpenKey` events are hidden there
@@ -167,3 +168,13 @@ numbers), `docs/BENCHMARKS.md`.
 `-o net` (on by default in the window, opt-in in the CLI) adds kind `network` events: Connect, Accept and Send/Recv summed per connection per second, with remote IP, port, the domain the program looked up (from the DNS client), country, network owner and byte counts. Packet contents are never seen. Country and network owner come from bundled offline databases; **no IP address is ever sent anywhere**. The country is where the address block is *registered*: CDNs and clouds blur it.
 
 **IP Geolocation by DB-IP** (https://db-ip.com): IP to Country Lite and IP to ASN Lite, licensed CC BY 4.0.
+
+
+## Behavior alerts (M8)
+
+`--alerts` adds `{"kind":"alert", ...}` lines (rule, MITRE ATT&CK id, severity, a plain explanation, the evidence path)
+next to the events; `--alerts-only` prints just those. The same rules run in the GUI (Alerts window, with a per-program
+"Allow for this rule" button). An alert means **unusual**, not harmful: Spyglass never says "malware" or "safe".
+Rules are TOML data: the built-in set is `crates/tracer-engine/rules/default.toml`; copy a file to
+`%APPDATA%\Spyglass\rules\` to add rules or replace one by id. In the GUI, severity is also adjusted by the program's
+Authenticode signer (Microsoft lowers it one level, unsigned raises it); the CLI has no signer lookup yet.

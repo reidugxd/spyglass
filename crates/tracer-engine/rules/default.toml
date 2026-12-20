@@ -1,0 +1,193 @@
+# Spyglass behavior rules (M8 step 3). Plain data: copy this file to %APPDATA%\Spyglass\rules\ and edit,
+# or add your own *.toml files there; a rule with the same id replaces the built-in one.
+# WORDING: an alert says something is UNUSUAL and why it might matter. Never "malware", never "safe".
+#
+# Fields (all optional except id, severity, title, why):
+#   kind        process | image | file | registry | network
+#   ops         operation names: Start Load Create Open Read Write Delete Rename SetValue CreateKey ...
+#   path_any    the event path (lowercase compare) contains ANY of these
+#   path_all    ... contains ALL of these
+#   path_none   ... contains NONE of these
+#   name_any    the file name of the path equals one of these (process Start: the program's own name)
+#   value_any   registry value name equals one of these
+#   process_any / process_not   the acting program is / is not one of these (file name)
+#   parent_any  the parent program (process Start only) is one of these
+#   process_path_any   the acting program's image path contains one of these
+#   include_failed     also match operations that failed (default false)
+# {process} and {path} in title and why are replaced by the event's values.
+
+[[rule]]
+id = "persistence-run-key"
+attack = "T1547.001"
+severity = "medium"
+kind = "registry"
+ops = ["SetValue"]
+path_any = ['\currentversion\run']
+title = "{process} set a program to start with Windows"
+why = "{process} wrote to a Windows startup list ({path}). Installers and updaters do this legitimately; it is worth a look if you did not expect {process} to start by itself."
+
+[[rule]]
+id = "persistence-startup-folder"
+attack = "T1547.001"
+severity = "medium"
+kind = "file"
+ops = ["Create"]
+path_any = ['\start menu\programs\startup\']
+title = "{process} put a file in your Startup folder"
+why = "A file was created in the Startup folder ({path}); Windows starts everything there at sign-in. Unusual unless you installed something that should start with Windows."
+
+[[rule]]
+id = "persistence-winlogon"
+attack = "T1547.004"
+severity = "high"
+kind = "registry"
+ops = ["SetValue"]
+path_any = ['\windows nt\currentversion\winlogon']
+value_any = ["shell", "userinit"]
+title = "{process} changed the Windows sign-in program list"
+why = "The Winlogon Shell or Userinit setting decides what runs when you sign in. Changing it is rare outside Windows itself."
+
+[[rule]]
+id = "persistence-ifeo-debugger"
+attack = "T1546.012"
+severity = "high"
+kind = "registry"
+ops = ["SetValue"]
+path_any = ['\image file execution options\']
+value_any = ["debugger"]
+title = "{process} set a debugger for another program"
+why = "An Image File Execution Options debugger makes Windows run a different program whenever the target starts. Developers use it; it is also an unusual way to take over a program."
+
+[[rule]]
+id = "persistence-silent-process-exit"
+attack = "T1546.012"
+severity = "high"
+kind = "registry"
+ops = ["SetValue"]
+path_any = ['\silentprocessexit\']
+title = "{process} set up an action for when a program exits"
+why = "SilentProcessExit settings run something when another program ends. Rarely needed in normal use."
+
+[[rule]]
+id = "persistence-service-imagepath"
+attack = "T1543.003"
+severity = "medium"
+kind = "registry"
+ops = ["SetValue"]
+path_any = ['\currentcontrolset\services\']
+value_any = ["imagepath"]
+title = "{process} installed or changed a Windows service"
+why = "A service starts with Windows and can run with high privileges ({path}). Installers do this; it is worth a look if you were not installing something."
+
+[[rule]]
+id = "persistence-scheduled-task"
+attack = "T1053.005"
+severity = "medium"
+kind = "file"
+ops = ["Create", "Write"]
+path_any = ['\windows\system32\tasks\']
+title = "{process} created a scheduled task"
+why = "A task file was written ({path}). Scheduled tasks run programs later or repeatedly; updaters use them, and so does software that wants to come back after a restart."
+
+[[rule]]
+id = "persistence-appinit-dlls"
+attack = "T1546.010"
+severity = "high"
+kind = "registry"
+ops = ["SetValue"]
+path_any = ['\windows nt\currentversion\windows']
+value_any = ["appinit_dlls"]
+title = "{process} changed AppInit_DLLs"
+why = "AppInit_DLLs makes Windows load a library into many programs. It is rarely used by current software."
+
+[[rule]]
+id = "persistence-com-hijack"
+attack = "T1546.015"
+severity = "medium"
+kind = "registry"
+ops = ["SetValue", "CreateKey"]
+path_all = ['hkcu\software\classes\clsid\', 'inprocserver32']
+title = "{process} registered a library for a COM class in your user settings"
+why = "A per-user COM registration ({path}) can make a program load a different library than the system one. Some software does this legitimately."
+
+[[rule]]
+id = "credential-browser-store"
+attack = "T1555.003"
+severity = "medium"
+kind = "file"
+ops = ["Read", "Open"]
+path_all = ['\user data\']
+path_any = ['\login data', '\cookies', '\web data']
+process_not = ["chrome.exe", "msedge.exe", "brave.exe", "opera.exe", "vivaldi.exe", "msedgewebview2.exe", "chrome_proxy.exe", "crashpad_handler.exe", "elevation_service.exe"]
+title = "{process} read a browser's saved-login or cookie file"
+why = "{path} holds saved logins or cookies. Programs other than the browser rarely need it; backup and migration tools do."
+
+[[rule]]
+id = "credential-firefox-store"
+attack = "T1555.003"
+severity = "medium"
+kind = "file"
+ops = ["Read", "Open"]
+path_all = ['\mozilla\firefox\profiles\']
+path_any = ['\logins.json', '\key4.db']
+process_not = ["firefox.exe", "plugin-container.exe", "crashreporter.exe"]
+title = "{process} read Firefox's saved-login files"
+why = "{path} holds saved logins. Programs other than Firefox rarely need it."
+
+[[rule]]
+id = "credential-sam-hive"
+attack = "T1003.002"
+severity = "high"
+kind = "file"
+ops = ["Read", "Open"]
+path_any = ['\windows\system32\config\sam', '\windows\system32\config\security', '\windows\system32\config\system']
+path_none = ['\config\systemprofile', '\config\system.log', '\config\security.log', '\config\sam.log']
+process_not = ["system", "smss.exe", "lsass.exe", "services.exe", "wininit.exe", "msmpeng.exe", "svchost.exe", "vssvc.exe", "trustedinstaller.exe", "tiworker.exe", "mrt.exe"]
+include_failed = true
+title = "{process} tried to read the Windows account database"
+why = "{path} holds Windows account and system secrets. Backup and security tools touch it; most programs never do."
+
+[[rule]]
+id = "masquerade-system-name"
+attack = "T1036.005"
+severity = "high"
+kind = "process"
+ops = ["Start"]
+name_any = ["svchost.exe", "lsass.exe", "csrss.exe", "winlogon.exe", "services.exe", "smss.exe", "wininit.exe", "spoolsv.exe", "taskhostw.exe"]
+path_none = ['\windows\system32\', '\windows\syswow64\', '\windows\winsxs\']
+title = "A program named like a Windows component started from an unusual folder"
+why = "{path} uses the name of a core Windows program but is not in the Windows system folder. Real Windows components live in System32."
+
+[[rule]]
+id = "defense-defender-exclusion"
+attack = "T1562.001"
+severity = "high"
+kind = "registry"
+ops = ["SetValue", "CreateKey", "DeleteValue", "DeleteKey"]
+path_any = ['\windows defender\exclusions', '\policies\microsoft\windows defender']
+process_not = ["msmpeng.exe", "mpcmdrun.exe", "securityhealthservice.exe"]
+include_failed = true
+title = "{process} touched the Windows Defender exclusion or policy settings"
+why = "{path} controls what Windows Defender scans or whether it runs. Changing it (or trying to) is unusual outside security tools and administrators."
+
+[[rule]]
+id = "chain-office-or-browser-spawns-shell"
+attack = "T1059"
+severity = "medium"
+kind = "process"
+ops = ["Start"]
+name_any = ["cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "mshta.exe"]
+parent_any = ["winword.exe", "excel.exe", "powerpnt.exe", "outlook.exe", "onenote.exe", "msaccess.exe", "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe"]
+title = "{process} started a command interpreter"
+why = "An Office program or a browser started {path}. Documents with macros and some downloads do this; ordinary use rarely does."
+
+[[rule]]
+id = "evasion-dll-from-user-folder"
+attack = "T1574.002"
+severity = "low"
+kind = "image"
+ops = ["Load"]
+path_any = ['\appdata\', '\temp\', '\downloads\', '\users\public\']
+process_path_any = ['\program files\', '\windows\system32\']
+title = "{process} loaded a library from a user-writable folder"
+why = "{process} normally runs from a protected folder but loaded {path}, which any program running as you can change. Plugins and some updaters do this."

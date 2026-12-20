@@ -704,3 +704,16 @@ Rule filtering cost was NOT measured on 1M events (the 50 ms filter-rebuild targ
 ## 27. M8 step 1: network (2026-12-16, release CLI, elevated, no remote session)
 
 `spyglass.exe -o proc,image,file,reg,net --json --stats -d 25 > nul` while `cargo build -p tracer-geo` and three `curl`s ran: 349,297 events (13.9k/s), **channel dropped=0, ETW lost=0**, decode 2.35 us/event, peak queue 11.6 MB, working set 38 MB, peak 54.9 MB (about 20 MB of that is the decompressed DB-IP tables, loaded on the first network event only; a run without `net` never loads them). This is one run, not the full `bench.ps1 stress` gate; the formal gate is in M8 step 5. Offline lookup test: 8.8.8.8 -> US, AS15169 Google.
+
+
+## 28. M8 step 3: alert rule cost
+
+Command: `cargo test -p tracer-engine --release -- --ignored --nocapture rule_cost` (200,000 synthetic events, mixed file/registry/image,
+50 pids, 16 rules incl. the stateful detectors), this machine (Ryzen 9 3900XT), 2026-12-20, not elevated, no capture.
+
+| Metric | Result |
+|---|---|
+| Rule engine cost | **0.81 us/event** (single thread) |
+
+At 50k events/s that is about 4 % of one core; at 10k events/s under 1 %. The live stress gate with rules on (0 drops) needs an elevated
+terminal and is listed for the owner (step 5).

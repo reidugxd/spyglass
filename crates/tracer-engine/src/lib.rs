@@ -9,4 +9,5 @@ pub mod filter;
 pub mod model;
 pub mod normalize;
 pub mod pipeline;
+pub mod rules;
 pub mod state;

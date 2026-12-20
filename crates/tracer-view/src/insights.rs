@@ -74,6 +74,10 @@ impl Insights {
             _ => {}
         }
         let raised = self.engine.observe(e);
+        self.push_alerts(raised);
+    }
+
+    fn push_alerts(&mut self, raised: Vec<Alert>) {
         if !raised.is_empty() {
             self.alerts.extend(raised);
             if self.alerts.len() > ALERT_CAP {
@@ -82,6 +86,25 @@ impl Insights {
             }
             self.alert_gen += 1;
         }
+    }
+
+    /// Our recording session was stopped by someone else: a high alert.
+    pub fn external_stop(&mut self, ts: i64) {
+        let a = self.engine.external_stop(ts);
+        self.push_alerts(vec![a]);
+    }
+
+    /// User rules (`%APPDATA%\Spyglass\rules\*.toml`); a rule with a built-in's id replaces it.
+    pub fn add_rules(&mut self, rules: Vec<tracer_engine::rules::Rule>) {
+        self.engine.add_rules(rules);
+    }
+
+    pub fn allow(&mut self, process: &str, rule: &str) {
+        self.engine.allow(process, rule);
+    }
+
+    pub fn set_signer(&mut self, f: tracer_engine::alerts::SignerFn) {
+        self.engine.set_signer(f);
     }
 
     fn observe_net(&mut self, e: &Event) {

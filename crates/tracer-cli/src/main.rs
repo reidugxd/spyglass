@@ -100,6 +100,16 @@ struct Cli {
     #[arg(long, conflicts_with_all = ["tui", "json", "raw", "output", "debug_view_sink", "procs", "duration", "stats"])]
     cleanup: bool,
 
+    /// Also print behavior alerts (unusual activity, with a plain explanation and a MITRE ATT&CK id)
+    /// as `{"kind":"alert",...}` lines. Needs the ops the rules look at (`-o` with file, reg, proc
+    /// and image; `net` for the network rules).
+    #[arg(long, conflicts_with_all = ["tui", "raw", "cleanup"])]
+    alerts: bool,
+
+    /// Print only the alerts, not the events (implies `--alerts`).
+    #[arg(long, conflicts_with_all = ["tui", "raw", "cleanup"])]
+    alerts_only: bool,
+
     /// Measurement aid: feed the same `ViewSink` as `--tui` and read the view state like a
     /// renderer would (a snapshot at 30 Hz, a tick per second), without a terminal. Output is
     /// discarded; use with `--stats`.
@@ -355,11 +365,12 @@ fn run_cli() -> Result<ExitCode> {
             }
         })),
     };
+    let alert_mode: Option<bool> = (cli.alerts || cli.alerts_only).then_some(cli.alerts_only);
     let mut capture = Capture::start(capture_cfg, hooks, move || {
         let (sink, hidden, failed): (Box<dyn Sink>, Arc<AtomicU64>, Arc<AtomicBool>) =
             match view_for_decode {
                 Some(v) => (Box::new(ViewSink::new(v)), Arc::default(), Arc::default()),
-                None => make_sink(out_file, format, style, raw),
+                None => make_sink(out_file, format, style, raw, alert_mode),
             };
         (sink, (hidden, failed))
     })?;
@@ -481,15 +492,16 @@ fn make_sink(
     format: Format,
     style: Style,
     raw: bool,
+    alerts: Option<bool>,
 ) -> (Box<dyn Sink>, Arc<AtomicU64>, Arc<AtomicBool>) {
     match file {
         Some(f) => {
-            let s = StdoutSink::new(f, Format::Json, Style::default(), raw);
+            let s = StdoutSink::new(f, Format::Json, Style::default(), raw).with_alerts(alerts);
             let (hidden, failed) = (s.hidden_counter(), s.failed_flag());
             (Box::new(s), hidden, failed)
         }
         None => {
-            let s = StdoutSink::stdout(format, style, raw);
+            let s = StdoutSink::stdout(format, style, raw).with_alerts(alerts);
             let (hidden, failed) = (s.hidden_counter(), s.failed_flag());
             (Box::new(s), hidden, failed)
         }

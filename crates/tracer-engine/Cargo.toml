@@ -10,6 +10,7 @@ etw-core = { path = "../etw-core" }
 crossbeam-channel.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+toml.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tracer-geo = { path = "../tracer-geo" }

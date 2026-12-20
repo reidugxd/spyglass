@@ -473,6 +473,7 @@ impl Engine {
                         }
                         me.set_recording(true);
                         me.set_phase(Phase::Running);
+                        me.watch_for_external_stop();
                     }
                     Err(tracer_capture::CaptureError::Etw(etw_core::Error::AccessDenied {
                         ..
@@ -480,6 +481,34 @@ impl Engine {
                         "Capturing needs administrator rights.".to_owned(),
                     )),
                     Err(e) => me.set_phase(Phase::Failed(e.to_string())),
+                }
+            });
+    }
+
+    /// A session that ends without our asking (someone ran `logman stop`: the ETW-blinding attack)
+    /// raises a high alert. Our own stop takes the capture out first, so it never trips this.
+    fn watch_for_external_stop(self: &Arc<Self>) {
+        let me = Arc::clone(self);
+        let _ = std::thread::Builder::new()
+            .name("session-watch".into())
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_millis(500));
+                    let ended = match me.capture.lock() {
+                        Ok(g) => match g.as_ref() {
+                            None => return,
+                            Some(c) => c.session_ended(),
+                        },
+                        Err(_) => return,
+                    };
+                    if ended {
+                        lock(&me.shared).insights.external_stop(now_filetime());
+                        me.set_phase(Phase::Failed(
+                            "The recording session was stopped by another program.".to_owned(),
+                        ));
+                        me.notifier.call();
+                        return;
+                    }
                 }
             });
     }
@@ -913,6 +942,36 @@ fn demo_network_events(t_end: i64) -> Vec<tracer_engine::model::Event> {
                 unresolved: false,
             });
         }
+    }
+    // Two made-up rule hits for the Alerts view.
+    for (k, (proc_name, path, value)) in [
+        (
+            "Updater.exe",
+            "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+            "UpdaterService",
+        ),
+        (
+            "tweak-tool.exe",
+            "HKLM\\SOFTWARE\\Microsoft\\Windows Defender\\Exclusions\\Paths",
+            "C:\\Tools",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut detail = Map::new();
+        detail.insert("value".into(), json!(value));
+        out.push(Event {
+            ts: t_end - (20 - 5 * k as i64) * TICKS_PER_SEC,
+            pid: 5000 + k as u32,
+            tid: 0,
+            process: Some(proc_name.to_owned()),
+            kind: Kind::Registry,
+            op: Op::SetValue,
+            path: Some(path.to_owned()),
+            detail,
+            unresolved: false,
+        });
     }
     out
 }

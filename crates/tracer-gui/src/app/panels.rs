@@ -232,6 +232,7 @@ impl App {
         let mut open = true;
         let alerts: Vec<_> = lock(&self.engine.shared).insights.alerts().to_vec();
         self.alerts_read = alerts.len();
+        let mut allow: Option<(String, String)> = None;
         egui::Window::new("Alerts")
             .open(&mut open)
             .default_size([620.0, 420.0])
@@ -254,15 +255,34 @@ impl App {
                                     .color(severity_color(a.severity)),
                             );
                             ui.label(RichText::new(&a.title).font(theme::bold_font(14.0)));
-                            if let Some(t) = a.attack {
+                            if let Some(t) = &a.attack {
                                 ui.label(RichText::new(t).color(P.secondary)).on_hover_text("MITRE ATT&CK technique");
                             }
                         });
                         ui.label(&a.why);
+                        ui.horizontal(|ui| {
+                            if let Some(p) = &a.evidence {
+                                ui.label(RichText::new(p).font(theme::mono_font()).color(P.secondary));
+                            }
+                            if let Some(name) = a.process.as_deref()
+                                && ui
+                                    .small_button(format!("Allow {name} for this rule"))
+                                    .on_hover_text("Stop alerting for this program and rule. Saved by name in %APPDATA%\\Spyglass\\alert-allowlist.txt")
+                                    .clicked()
+                            {
+                                allow = Some((name.to_owned(), a.rule.clone()));
+                            }
+                        });
                         ui.add_space(8.0);
                     }
                 });
             });
+        if let Some((proc_name, rule)) = allow {
+            lock(&self.engine.shared).insights.allow(&proc_name, &rule);
+            if let Some(p) = &self.allow_path {
+                let _ = crate::settings::append_allow(p, &proc_name, &rule);
+            }
+        }
         if !open {
             self.alerts_open = false;
         }

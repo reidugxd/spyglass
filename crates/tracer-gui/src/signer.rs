@@ -233,3 +233,90 @@ mod tests {
         assert_eq!(s, "Not signed");
     }
 }
+
+/// What the alert engine needs to know about a signer, from [`describe`]'s text.
+pub fn classify(desc: &str) -> tracer_engine::alerts::Signer {
+    use tracer_engine::alerts::Signer;
+    let d = desc.to_ascii_lowercase();
+    if d.starts_with("not signed") || d.contains("not valid") {
+        Signer::Unsigned
+    } else if d.contains("verified") {
+        // Microsoft's own files lower an alert's severity; any other valid signer leaves it alone.
+        if d.starts_with("microsoft") {
+            Signer::Trusted
+        } else {
+            Signer::Signed
+        }
+    } else {
+        Signer::Unknown
+    }
+}
+
+/// Answers "who signed this program" without ever blocking: a path not seen before is queued for a
+/// worker thread and reads as `Unknown` until the answer is in (then it is cached for good).
+pub struct SignerCache {
+    done: std::sync::Mutex<std::collections::HashMap<String, tracer_engine::alerts::Signer>>,
+    pending: std::sync::Mutex<std::collections::HashSet<String>>,
+    tx: std::sync::mpsc::Sender<String>,
+}
+
+impl SignerCache {
+    pub fn start() -> std::sync::Arc<SignerCache> {
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let cache = std::sync::Arc::new(SignerCache {
+            done: Default::default(),
+            pending: Default::default(),
+            tx,
+        });
+        let worker = std::sync::Arc::clone(&cache);
+        let _ = std::thread::Builder::new()
+            .name("signer-cache".into())
+            .spawn(move || {
+                while let Ok(path) = rx.recv() {
+                    let s = classify(&describe(Path::new(&path)));
+                    if let Ok(mut d) = worker.done.lock() {
+                        d.insert(path.clone(), s);
+                    }
+                    if let Ok(mut p) = worker.pending.lock() {
+                        p.remove(&path);
+                    }
+                }
+            });
+        cache
+    }
+
+    pub fn lookup(&self, path: &str) -> tracer_engine::alerts::Signer {
+        if let Ok(d) = self.done.lock()
+            && let Some(s) = d.get(path)
+        {
+            return *s;
+        }
+        if let Ok(mut p) = self.pending.lock()
+            && p.insert(path.to_owned())
+        {
+            let _ = self.tx.send(path.to_owned());
+        }
+        tracer_engine::alerts::Signer::Unknown
+    }
+}
+
+#[cfg(test)]
+mod classify_tests {
+    use super::classify;
+    use tracer_engine::alerts::Signer;
+
+    #[test]
+    fn signer_text_maps_to_the_engine_classes() {
+        assert_eq!(
+            classify("Microsoft Windows (catalog signature verified)"),
+            Signer::Trusted
+        );
+        assert_eq!(classify("Contoso Ltd (signature verified)"), Signer::Signed);
+        assert_eq!(classify("Not signed"), Signer::Unsigned);
+        assert_eq!(
+            classify("Signature present but not valid (0x80096010)"),
+            Signer::Unsigned
+        );
+        assert_eq!(classify("something unexpected"), Signer::Unknown);
+    }
+}

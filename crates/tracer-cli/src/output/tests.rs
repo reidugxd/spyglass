@@ -360,3 +360,45 @@ fn a_long_process_name_is_shortened_and_keeps_the_columns_aligned() {
     assert_eq!(col(&a), col(&b), "{a}\n{b}");
     assert!(a.contains('…'));
 }
+
+fn run_key_write() -> Event {
+    let mut e = ev(
+        Kind::Registry,
+        Op::SetValue,
+        Some(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"),
+    );
+    e.detail.insert("value".into(), json!("SpyglassTest"));
+    e
+}
+
+#[test]
+fn alerts_are_json_lines_next_to_the_events_and_alerts_only_drops_the_events() {
+    for (only, lines) in [(false, 3), (true, 2)] {
+        let mut buf = Vec::new();
+        {
+            let mut s = json_sink(&mut buf).with_alerts(Some(only));
+            s.emit(Output::Event(run_key_write()));
+            s.idle();
+        }
+        let text = String::from_utf8(buf).unwrap();
+        assert_eq!(text.lines().count(), lines, "{text}");
+        let alert: Value = text
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .find(|v| v["kind"] == "alert")
+            .expect("an alert line");
+        assert_eq!(alert["rule"], "persistence-run-key");
+        assert_eq!(alert["attack"], "T1547.001");
+    }
+}
+
+#[test]
+fn without_the_flag_no_alert_lines_appear() {
+    let mut buf = Vec::new();
+    {
+        let mut s = json_sink(&mut buf);
+        s.emit(Output::Event(run_key_write()));
+        s.idle();
+    }
+    assert!(!String::from_utf8(buf).unwrap().contains("\"alert\""));
+}
