@@ -82,12 +82,13 @@ why = "A service starts with Windows and can run with high privileges ({path}). 
 [[rule]]
 id = "persistence-scheduled-task"
 attack = "T1053.005"
-severity = "medium"
+severity = "low"
 kind = "file"
 ops = ["Create", "Write"]
 path_any = ['\windows\system32\tasks\']
+process_not = ["system"]
 title = "{process} created a scheduled task"
-why = "A task file was written ({path}). Scheduled tasks run programs later or repeatedly; updaters use them, and so does software that wants to come back after a restart."
+why = "A task file was written ({path}), usually by the Windows Task Scheduler for some program (the program that asked for it is not visible here). Scheduled tasks run programs later or repeatedly; updaters use them, and so does software that wants to come back after a restart."
 
 [[rule]]
 id = "persistence-appinit-dlls"
@@ -118,7 +119,7 @@ kind = "file"
 ops = ["Read", "Open"]
 path_all = ['\user data\']
 path_any = ['\login data', '\cookies', '\web data']
-process_not = ["chrome.exe", "msedge.exe", "brave.exe", "opera.exe", "vivaldi.exe", "msedgewebview2.exe", "chrome_proxy.exe", "crashpad_handler.exe", "elevation_service.exe"]
+process_not = ["chrome.exe", "msedge.exe", "brave.exe", "opera.exe", "vivaldi.exe", "msedgewebview2.exe", "chrome_proxy.exe", "crashpad_handler.exe", "elevation_service.exe", "msmpeng.exe", "mpcmdrun.exe", "searchindexer.exe", "searchprotocolhost.exe", "onedrive.exe", "backgroundtaskhost.exe"]
 title = "{process} read a browser's saved-login or cookie file"
 why = "{path} holds saved logins or cookies. Programs other than the browser rarely need it; backup and migration tools do."
 
@@ -130,7 +131,7 @@ kind = "file"
 ops = ["Read", "Open"]
 path_all = ['\mozilla\firefox\profiles\']
 path_any = ['\logins.json', '\key4.db']
-process_not = ["firefox.exe", "plugin-container.exe", "crashreporter.exe"]
+process_not = ["firefox.exe", "plugin-container.exe", "crashreporter.exe", "msmpeng.exe", "mpcmdrun.exe", "searchindexer.exe", "searchprotocolhost.exe", "onedrive.exe", "backgroundtaskhost.exe"]
 title = "{process} read Firefox's saved-login files"
 why = "{path} holds saved logins. Programs other than Firefox rarely need it."
 

@@ -164,6 +164,9 @@ struct Rate {
     deletes: u32,
     fired_w: bool,
     fired_d: bool,
+    /// Hashes of the distinct files touched in this window: the same file written again and
+    /// again (a download, a cache) is not many files.
+    seen: HashSet<u64>,
 }
 
 pub struct AlertEngine {
@@ -467,10 +470,18 @@ impl AlertEngine {
                         ..Rate::default()
                     };
                 }
-                if e.op == Op::Delete {
-                    r.deletes += 1;
-                } else {
-                    r.writes += 1;
+                let fresh = {
+                    use std::hash::{Hash, Hasher};
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    path.to_ascii_lowercase().hash(&mut h);
+                    r.seen.len() < 5_000 && r.seen.insert(h.finish())
+                };
+                if fresh {
+                    if e.op == Op::Delete {
+                        r.deletes += 1;
+                    } else {
+                        r.writes += 1;
+                    }
                 }
                 let (w, d, fw, fd) = (r.writes, r.deletes, r.fired_w, r.fired_d);
                 if w >= RANSOM_WRITES && !fw {
@@ -1104,6 +1115,22 @@ mod tests {
                 ))
                 .is_empty()
             );
+        }
+    }
+
+    #[test]
+    fn writing_the_same_file_again_and_again_is_not_a_ransomware_rate() {
+        let mut a = AlertEngine::default();
+        for _ in 0..5_000 {
+            let al = a.observe(&ev(
+                Kind::File,
+                Op::Write,
+                9,
+                "chrome.exe",
+                "C:\\Users\\x\\Downloads\\big.iso.crdownload",
+                &[],
+            ));
+            assert!(al.is_empty());
         }
     }
 
