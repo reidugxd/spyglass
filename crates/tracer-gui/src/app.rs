@@ -482,6 +482,11 @@ impl App {
                     .desired_width(190.0)
                     .font(theme::mono_font()),
             );
+            // The toolbar also draws every item once invisibly to measure it; that pass can never
+            // hold focus, so it must not run the focus/enter/escape logic (it cancelled the edit).
+            if ui.is_sizing_pass() || !ui.is_visible() {
+                return;
+            }
             if !edit.has_focus() && !edit.lost_focus() {
                 edit.request_focus();
             }
@@ -1582,5 +1587,36 @@ mod picker_tests {
             t.iter().any(|x| x.eq_ignore_ascii_case(&name)),
             "clicking {name} must add it, targets: {t:?}"
         );
+    }
+
+    /// Drives the real toolbar: "Add target" -> a text box -> type a name -> Enter adds it.
+    #[test]
+    fn add_target_takes_a_typed_name() {
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1000.0, 600.0))
+            .build_ui_state(
+                |ui, app: &mut App| {
+                    theme::apply(ui.ctx());
+                    app.layout(ui, now_filetime());
+                },
+                app(),
+            );
+        h.run();
+        h.get_by_label("Add target").click();
+        h.run();
+        assert!(h.state().adding_target, "the text box must open");
+        // The toolbar's box comes before the search box in the tree.
+        h.get_all_by_role(egui::accesskit::Role::TextInput)
+            .next()
+            .expect("the add-target box")
+            .type_text("notepad.exe");
+        h.run();
+        assert_eq!(h.state().target_text, "notepad.exe");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        h.run();
+        let t = h.state().engine.targets.lock().unwrap().clone();
+        assert_eq!(t, ["notepad.exe"], "targets: {t:?}");
+        assert!(!h.state().adding_target);
     }
 }
