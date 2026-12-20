@@ -153,3 +153,33 @@ mod tests {
         assert!(!is_private("1.1.1.1".parse().unwrap()));
     }
 }
+
+#[cfg(test)]
+mod size_probe {
+    use super::*;
+
+    /// Numbers for the "embedded or separate file" decision. Run:
+    /// cargo test -p tracer-geo --release -- --ignored --nocapture size_probe
+    #[test]
+    #[ignore]
+    fn size_probe() {
+        let raw_len = |gz: &[u8]| {
+            let mut raw = Vec::new();
+            flate2::read::GzDecoder::new(gz).read_to_end(&mut raw).unwrap();
+            raw.len()
+        };
+        let (c, a) = (raw_len(COUNTRY_GZ), raw_len(ASN_GZ));
+        let t = std::time::Instant::now();
+        let g = Geo::load();
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        let _ = g.lookup("8.8.8.8".parse().unwrap());
+        println!(
+            "geo: embedded gz {:.1} MB (country {:.1} + asn {:.1}); decompressed in memory {:.1} MB; load {:.0} ms",
+            (COUNTRY_GZ.len() + ASN_GZ.len()) as f64 / 1_048_576.0,
+            COUNTRY_GZ.len() as f64 / 1_048_576.0,
+            ASN_GZ.len() as f64 / 1_048_576.0,
+            (c + a) as f64 / 1_048_576.0,
+            ms
+        );
+    }
+}

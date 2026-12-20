@@ -717,3 +717,32 @@ Command: `cargo test -p tracer-engine --release -- --ignored --nocapture rule_co
 
 At 50k events/s that is about 4 % of one core; at 10k events/s under 1 %. The live stress gate with rules on (0 drops) needs an elevated
 terminal and is listed for the owner (step 5).
+
+
+## 29. M8 step 5: acceptance numbers (not elevated; 2026-12-20, commit after step 4)
+
+Machine: Ryzen 9 3900XT, Windows 11 build 26300, Defender running as usual. **Remote-desktop session: none** (the script records it for every row). The agent session was NOT elevated, so everything that needs a real ETW capture is NOT measured here and is listed under "Owner (elevated)".
+
+GUI (`powershell -File bench\gui-bench.ps1 -Sections startup,idle,feed -Secs 25`, summary `bench/results/2026-12-20/summary-gui.md`, medians of seconds 6-25):
+
+| Gate | Result | Verdict |
+|---|---|---|
+| Idle CPU (window visible, no events) | 0.00 % (0 frames/s) | PASS |
+| Idle CPU (minimized) | 0.00 % | PASS |
+| Frame CPU p99 at 10k events/s | 1.84 ms (p99.9 4.53, max 4.56) | PASS (< 8 ms) |
+| Frame CPU p99 at 50k events/s | 2.78 ms (p99.9 6.69, max 8.79) | PASS (< 8 ms) |
+| Process CPU at 10k / 50k events/s | 13.96 % / 26.32 % of one core (includes the synthetic generator thread) | information |
+| First frame since process start | 359 ms (max 388) window only; 368 ms with `--synthetic 10000` | information |
+| Working set idle / 10k / 50k | 68 / 106 / 178 MB | information |
+
+View-layer cost added by M8 (`cargo test -p tracer-view --release -- --ignored --nocapture observe_cost`, 400k mixed events): **0.99 us/event** for everything `Insights::observe` does (rules, feed, digest, consent, network, signer lookup not included). With the rule engine alone at 0.81 us/event (section 28) this is about 5 % of one core at 50k events/s.
+
+Filter change on 1M stored events (< 50 ms): NOT re-measured (no captured trace here; the filter code was not touched by M8). Last measurement: 2.4-3.1 ms (worst 12.8 ms), section 15.
+
+**DB-IP MMDB decision (embedded or separate file): STAYS EMBEDDED.** Measured (`cargo test -p tracer-geo --release -- --ignored --nocapture size_probe`): 9.0 MB gzip in the binary (country 4.0 + ASN 5.0), 17.3 MB in memory once loaded, load 94 ms on a background thread. The release GUI binary is 19.7 MB. The data is loaded only when the first network event arrives (`Geo::preload`), so idle RAM and start-up are unaffected (table above was measured without network ops). A separate file would save 9 MB on disk and add a failure mode (missing or stale file) for no runtime gain; revisit only if an installer needs a smaller executable.
+
+**Owner (elevated terminal), not run by the agent:**
+1. Stress gate with network + alerts: `bench\bench.ps1` stress section (see `bench/README.md`) and confirm 0 drops, 0 ETW lost.
+2. Live alert tests: `cargo test -p tracer-engine --test live_alerts -- --ignored --nocapture --test-threads=1`.
+3. Other live suites still pass: `cargo test --workspace -- --ignored --test-threads=1`.
+4. False-positive run: `spyglass-gui` (elevated) for 10 minutes of normal use plus updating a common app; open Alerts and note each one; then `spyglass --alerts-only --json -o proc,image,file,reg,net -d 600 --output alerts.jsonl` for the same kind of session. Tell the agent the alerts, the rules get tuned from them.

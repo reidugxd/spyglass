@@ -377,4 +377,65 @@ mod tests {
         assert!(ins.take_consent_events().is_empty());
         assert_eq!(pending[0].sentence(), "Zoom.exe started using the camera");
     }
+
+    /// Cost of everything `Insights::observe` does per event (rules, feed, digest, consent, net).
+    /// Run: cargo test -p tracer-view --release -- --ignored --nocapture observe_cost
+    #[test]
+    #[ignore]
+    fn observe_cost_per_event() {
+        let mut ins = Insights::default();
+        ins.digest_start(0);
+        let evs: Vec<Event> = (0..400_000u32)
+            .map(|i| {
+                let (kind, op, path) = match i % 5 {
+                    0 => (
+                        Kind::File,
+                        Op::Read,
+                        format!("C:\\Users\\x\\AppData\\Roaming\\app\\Cache\\f_{i}.dat"),
+                    ),
+                    1 => (
+                        Kind::File,
+                        Op::Write,
+                        format!("C:\\Users\\x\\Documents\\d{}.txt", i % 30),
+                    ),
+                    2 => (
+                        Kind::Registry,
+                        Op::SetValue,
+                        format!("HKCU\\Software\\App\\Sub{}", i % 50),
+                    ),
+                    3 => (
+                        Kind::Image,
+                        Op::Load,
+                        "C:\\Windows\\System32\\kernel32.dll".to_owned(),
+                    ),
+                    _ => (
+                        Kind::Registry,
+                        Op::OpenKey,
+                        format!("HKLM\\SOFTWARE\\X\\Y{}", i % 200),
+                    ),
+                };
+                let mut detail = Map::new();
+                detail.insert("value".into(), json!("v"));
+                Event {
+                    ts: i64::from(i),
+                    pid: 100 + i % 40,
+                    tid: 0,
+                    process: Some("app.exe".into()),
+                    kind,
+                    op,
+                    path: Some(path),
+                    detail,
+                    unresolved: false,
+                }
+            })
+            .collect();
+        let t = std::time::Instant::now();
+        for e in &evs {
+            ins.observe(e);
+        }
+        println!(
+            "observe cost: {:.3} us/event",
+            t.elapsed().as_secs_f64() * 1e6 / evs.len() as f64
+        );
+    }
 }
