@@ -178,3 +178,9 @@ next to the events; `--alerts-only` prints just those. The same rules run in the
 Rules are TOML data: the built-in set is `crates/tracer-engine/rules/default.toml`; copy a file to
 `%APPDATA%\Spyglass\rules\` to add rules or replace one by id. In the GUI, severity is also adjusted by the program's
 Authenticode signer (Microsoft lowers it one level, unsigned raises it); the CLI has no signer lookup yet.
+
+## Look (glass)
+
+On Windows 11 the window uses a system backdrop (Mica by default) behind translucent navy panels. Tools > Glass: Auto follows
+Windows ("Transparency effects" and battery saver), On forces it, Off uses the solid navy theme (applies at the next start). Older
+Windows builds fall back to the solid theme silently. Details and the contrast rules: `docs/THEME.md`.

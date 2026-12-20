@@ -15,7 +15,7 @@ use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+    EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
     SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
 };
 use windows::core::BOOL;
@@ -76,6 +76,18 @@ fn own_windows(title: &str) -> Vec<HWND> {
             String::from_utf16_lossy(&buf[..n.min(buf.len())]) == title
         })
         .collect()
+}
+
+/// The first visible window of this process titled `title`.
+pub fn own_window(title: &str) -> Option<HWND> {
+    own_windows(title).into_iter().next()
+}
+
+/// Whether our window is minimized (asked from any thread: a minimized window draws no frames, so
+/// the UI itself cannot say).
+pub fn is_minimized(title: &str) -> bool {
+    // SAFETY: plain query on a window handle of this process.
+    own_window(title).is_some_and(|h| unsafe { IsIconic(h) }.as_bool())
 }
 
 /// Sets the backdrop and the dark title bar on our window titled `title`. `Err` carries what

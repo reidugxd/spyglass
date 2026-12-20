@@ -63,6 +63,8 @@ impl App {
                 let _ = crate::settings::append_known_programs(p, &names);
             }
         }
+        self.toasts_flag
+            .store(self.toasts_on, std::sync::atomic::Ordering::Relaxed);
         self.consent_toasts(ctx);
         if self.last_signer_refresh.elapsed() >= std::time::Duration::from_secs(1) {
             self.last_signer_refresh = std::time::Instant::now();
@@ -265,6 +267,7 @@ impl App {
         let alerts: Vec<_> = lock(&self.engine.shared).insights.alerts().to_vec();
         self.alerts_read = alerts.len();
         let mut allow: Option<(String, String)> = None;
+        let mut show_ts: Option<i64> = None;
         egui::Window::new("Alerts")
             .open(&mut open)
             .default_size([620.0, 420.0])
@@ -296,6 +299,13 @@ impl App {
                             if let Some(p) = &a.evidence {
                                 ui.label(RichText::new(p).font(theme::mono_font()).color(theme::dim()));
                             }
+                            if ui
+                                .small_button("Show in the table")
+                                .on_hover_text("Scroll to the moment this was raised and mark it on the strip")
+                                .clicked()
+                            {
+                                show_ts = Some(a.ts);
+                            }
                             if let Some(name) = a.process.as_deref()
                                 && ui
                                     .small_button(format!("Allow {name} for this rule"))
@@ -309,6 +319,11 @@ impl App {
                     }
                 });
             });
+        if let Some(ts) = show_ts {
+            let rank = lock(&self.engine.shared).rank_for_ts(ts);
+            self.table.scroll_to_row(rank);
+            self.strip.marker = Some(ts);
+        }
         if let Some((proc_name, rule)) = allow {
             lock(&self.engine.shared).insights.allow(&proc_name, &rule);
             if let Some(p) = &self.allow_path {

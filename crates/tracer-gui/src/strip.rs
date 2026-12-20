@@ -46,6 +46,8 @@ pub struct Strip {
     recorded: Vec<bool>,
     /// The moment the table was last jumped to, marked on the strip while it is in view.
     pub marker: Option<i64>,
+    /// (FILETIME, high severity) of alerts to mark on the strip; refreshed by the app each frame.
+    pub alert_marks: Vec<(i64, bool)>,
     menu_at: Option<(i64, usize)>,
     /// Show each 250 ms cell's own rate instead of the one-second average (kept for the session).
     pub detail: bool,
@@ -59,6 +61,7 @@ impl Strip {
             spans: Vec::new(),
             recorded: Vec::with_capacity(BUCKETS),
             marker: None,
+            alert_marks: Vec::new(),
             menu_at: None,
             detail: false,
         }
@@ -198,6 +201,24 @@ impl Strip {
                     ],
                     Stroke::new(1.5, P.accent),
                 );
+            }
+        }
+
+        // Alerts: a small red triangle above the lanes at the moment each one was raised.
+        for &(ts, high) in &self.alert_marks {
+            let k = (ts - bucket_start(now_filetime, 0)).div_euclid(TICKS_PER_BUCKET);
+            if (0..BUCKETS as i64).contains(&k) {
+                let x = x0 + (k as f32 + 0.5) * cw;
+                let s = if high { 5.0 } else { 3.5 };
+                painter.add(egui::Shape::convex_polygon(
+                    vec![
+                        pos2(x - s, top - 4.0),
+                        pos2(x + s, top - 4.0),
+                        pos2(x, top + s - 2.0),
+                    ],
+                    if high { P.fail } else { theme::alarm() },
+                    Stroke::NONE,
+                ));
             }
         }
 

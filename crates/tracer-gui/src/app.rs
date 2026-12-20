@@ -66,6 +66,7 @@ pub struct App {
     zoom: f32,
     zoom_dirty: bool,
     last_alert_toast: u64,
+    toasts_flag: Arc<std::sync::atomic::AtomicBool>,
     glass_kind: crate::backdrop::Kind,
     glass_done: bool,
     glass_tries: u32,
@@ -235,6 +236,7 @@ impl App {
             zoom: 1.0,
             zoom_dirty: false,
             last_alert_toast: 0,
+            toasts_flag: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             glass_kind: crate::backdrop::Kind::None,
             glass_done: true,
             glass_tries: 0,
@@ -1158,6 +1160,17 @@ impl App {
             .show_separator_line(false)
             .show(ui, |ui| self.target_bar(ui));
         gloss(ui, r.response.rect);
+        {
+            let g = lock(&shared);
+            self.strip.alert_marks.clear();
+            self.strip.alert_marks.extend(
+                g.insights
+                    .alerts()
+                    .iter()
+                    .filter(|a| a.severity >= tracer_engine::alerts::Severity::Medium)
+                    .map(|a| (a.ts, a.severity == tracer_engine::alerts::Severity::High)),
+            );
+        }
         let mut strip_out = Default::default();
         egui::Panel::top("strip")
             .frame(egui::Frame::new().fill(P.raised))

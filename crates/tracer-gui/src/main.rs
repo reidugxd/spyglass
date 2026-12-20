@@ -12,6 +12,7 @@ mod crosshair;
 mod deelevate;
 mod engine;
 mod fonts;
+mod notify;
 mod plain;
 mod responsive;
 mod savedialog;
@@ -313,6 +314,7 @@ fn main() -> eframe::Result {
             }
             let mut a = app::App::new(app_engine, minimized, legend, strip_detail);
             a.configure(settings.clone(), settings_path.clone(), force_tour);
+            a.start_notifier();
             a.set_glass_plan(glass_kind, faux.as_deref());
             a.open_window(open.as_deref());
             if demo_privacy {

@@ -87,6 +87,14 @@ impl App {
         }
     }
 
+    /// Starts the thread that sends notices to Windows while the window is minimized.
+    pub fn start_notifier(&self) {
+        crate::notify::spawn_watcher(
+            std::sync::Arc::clone(&self.engine.shared),
+            std::sync::Arc::clone(&self.toasts_flag),
+        );
+    }
+
     /// Text for people: privacy mode hides identifying parts everywhere it is shown.
     fn shown<'a>(&self, s: &'a str) -> std::borrow::Cow<'a, str> {
         privacy::apply(s)
