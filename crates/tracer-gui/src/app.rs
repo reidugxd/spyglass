@@ -71,7 +71,10 @@ pub struct App {
     glass_done: bool,
     glass_tries: u32,
     faux: Option<Wallpaper>,
-    glass_mode: crate::settings::GlassMode,
+    pub frost: crate::settings::Frost,
+    pub wallpaper_only: bool,
+    /// What Windows' preferences (transparency effects, battery saver) say at start-up.
+    pub frost_blocked: bool,
     last_signer_refresh: std::time::Instant,
     toasts_on: bool,
     feed_open: bool,
@@ -132,17 +135,40 @@ fn floating(x: i8, y: i8) -> egui::Frame {
         .shadow(theme::float_shadow())
 }
 
-/// The "glossy" cue of a flush glass panel: a 1 px light line on top, a darker one at the bottom.
-fn gloss(ui: &egui::Ui, rect: egui::Rect) {
+/// Gap between cards (the frosted window shows through it).
+const CARD_GAP_X: i8 = 8;
+const CARD_GAP_Y: i8 = 3;
+
+/// An L1 card: a darker translucent navy with rounded corners, separated from its neighbours by a
+/// gap of frosted window. With glass off it is the old flat bar (no gap, no rounding).
+fn card(fill: Color32, x: i8, y: i8) -> egui::Frame {
+    let f = bar(fill, x, y);
+    if theme::glass() {
+        f.corner_radius(egui::CornerRadius::same(theme::R_PANEL))
+            .outer_margin(Margin::symmetric(CARD_GAP_X, CARD_GAP_Y))
+    } else {
+        f
+    }
+}
+
+/// The glossy cue of a card: a 1 px light hairline all around and a faint sheen fading out below
+/// the top edge. `panel` is the rectangle a panel reported (the card sits inside its outer margin).
+fn gloss(ui: &egui::Ui, panel: egui::Rect) {
     if !theme::glass() {
         return;
     }
+    let rect = panel.shrink2(egui::vec2(f32::from(CARD_GAP_X), f32::from(CARD_GAP_Y)));
+    let r = theme::R_PANEL as f32;
     let p = ui.painter();
-    // A faint specular sheen fading out below the top edge, then the rim and the bottom edge.
-    let sheen =
-        egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), rect.height().min(26.0)));
+    let sheen = egui::Rect::from_min_size(
+        rect.min + egui::vec2(r * 0.6, 1.0),
+        egui::vec2((rect.width() - r * 1.2).max(0.0), rect.height().min(30.0)),
+    );
     let mut mesh = egui::Mesh::default();
-    let (hi, lo) = (Color32::from_white_alpha(14), Color32::from_white_alpha(0));
+    let (hi, lo) = (
+        Color32::from_white_alpha(theme::SHEEN_ALPHA),
+        Color32::from_white_alpha(0),
+    );
     mesh.colored_vertex(sheen.left_top(), hi);
     mesh.colored_vertex(sheen.right_top(), hi);
     mesh.colored_vertex(sheen.right_bottom(), lo);
@@ -150,27 +176,40 @@ fn gloss(ui: &egui::Ui, rect: egui::Rect) {
     mesh.add_triangle(0, 1, 2);
     mesh.add_triangle(0, 2, 3);
     p.add(egui::Shape::mesh(mesh));
-    p.hline(
-        rect.x_range(),
-        rect.top() + 0.5,
+    p.rect_stroke(
+        rect,
+        egui::CornerRadius::same(theme::R_PANEL),
         egui::Stroke::new(1.0, theme::rim()),
-    );
-    p.hline(
-        rect.x_range(),
-        rect.bottom() - 0.5,
-        egui::Stroke::new(1.0, theme::edge()),
+        egui::StrokeKind::Inside,
     );
 }
 
 /// A toggle that reads as one: raised when off, a control tone when on.
 fn toggle(ui: &mut egui::Ui, on: bool, text: impl Into<egui::WidgetText>) -> bool {
     let fill = if on { P.control_hover } else { theme::l1() };
-    ui.add(
+    let r = ui.add(
         egui::Button::new(text)
             .fill(fill)
             .corner_radius(egui::CornerRadius::same(theme::R_PILL)),
-    )
-    .clicked()
+    );
+    if on && theme::glass() {
+        // A soft accent glow around the active toggle / segment: a wide faint ring, a tight bright one.
+        let pill = egui::CornerRadius::same(theme::R_PILL);
+        let p = ui.painter();
+        p.rect_stroke(
+            r.rect.expand(2.5),
+            pill,
+            egui::Stroke::new(3.0, theme::glow(40)),
+            egui::StrokeKind::Outside,
+        );
+        p.rect_stroke(
+            r.rect,
+            pill,
+            egui::Stroke::new(1.0, theme::glow(150)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    r.clicked()
 }
 
 /// "Camera: Zoom · Microphone: Zoom, now": who uses what, live (a start seen this session with no
@@ -266,7 +305,9 @@ impl App {
             glass_done: true,
             glass_tries: 0,
             faux: None,
-            glass_mode: crate::settings::GlassMode::Auto,
+            frost: crate::settings::Frost::default(),
+            wallpaper_only: false,
+            frost_blocked: false,
             last_signer_refresh: std::time::Instant::now(),
             toasts_on: true,
             feed_open: false,
@@ -630,7 +671,9 @@ impl App {
         self.strip.detail |= s.strip_detail;
         self.tour_done = s.tour_done || (path.is_none() && !force_tour);
         self.vt_confirmed = s.virustotal_confirmed;
-        self.glass_mode = s.glass;
+        self.frost = s.frost;
+        self.frost_blocked = crate::backdrop::transparency_enabled() == Some(false)
+            || crate::backdrop::battery_saver();
         self.zoom = s.zoom.clamp(0.7, 2.0);
         self.zoom_dirty = true;
         self.toasts_on = s.toasts;
@@ -669,7 +712,7 @@ impl App {
 
     fn current_settings(&self) -> crate::settings::Settings {
         crate::settings::Settings {
-            glass: self.glass_mode,
+            frost: self.frost,
             simple: self.simple,
             hide_time_column: self.table.hide_time,
             hide_pid_column: self.table.hide_pid,
@@ -1203,7 +1246,7 @@ impl App {
     fn layout(&mut self, ui: &mut egui::Ui, now: i64) {
         let shared = Arc::clone(&self.engine.shared);
         let r = egui::Panel::top("targets")
-            .frame(bar(P.raised, theme::BAR_PAD_X, theme::BAR_PAD_Y))
+            .frame(card(P.raised, theme::BAR_PAD_X, theme::BAR_PAD_Y))
             .show_separator_line(false)
             .show(ui, |ui| self.target_bar(ui));
         gloss(ui, r.response.rect);
@@ -1219,27 +1262,28 @@ impl App {
             );
         }
         let mut strip_out = Default::default();
-        egui::Panel::top("strip")
-            .frame(egui::Frame::new().fill(P.raised))
+        let r = egui::Panel::top("strip")
+            .frame(card(P.raised, 0, 0))
             .show_separator_line(false)
             .show(ui, |ui| {
                 strip_out = self
                     .strip
                     .show(ui, &shared, now, self.engine.strip_pending_secs())
             });
+        gloss(ui, r.response.rect);
         let r = egui::Panel::top("filters")
-            .frame(bar(P.base, theme::BAR_PAD_X, theme::BAR_PAD_Y))
+            .frame(card(P.raised, theme::BAR_PAD_X, theme::BAR_PAD_Y))
             .show_separator_line(false)
             .show(ui, |ui| self.filter_row(ui));
         gloss(ui, r.response.rect);
         let r = egui::Panel::bottom("status")
-            .frame(bar(P.base, 0, 2))
+            .frame(card(P.raised, 0, 2))
             .show_separator_line(false)
             .show(ui, |ui| self.status_bar(ui));
         gloss(ui, r.response.rect);
         if self.details_open {
             let r = egui::Panel::right("details")
-                .frame(bar(P.raised, 14, 12))
+                .frame(card(P.raised, 14, 12))
                 .show_separator_line(false)
                 .default_size(400.0)
                 .size_range(260.0..=900.0)
@@ -1248,14 +1292,14 @@ impl App {
         }
         if !self.snap.rules.is_empty() {
             egui::Panel::top("chips")
-                .frame(bar(P.base, theme::BAR_PAD_X, 2))
+                .frame(card(P.raised, theme::BAR_PAD_X, 2))
                 .show_separator_line(false)
                 .show(ui, |ui| self.chips_bar(ui));
         }
         let mut table_out = crate::table::TableOut::default();
         let mut acts: Vec<Act> = Vec::new();
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(P.base))
+        let central = egui::CentralPanel::default()
+            .frame(card(P.base, 4, 4))
             .show(ui, |ui| {
                 if self.empty_state(ui) {
                     table_out.at_bottom = true;
@@ -1272,6 +1316,7 @@ impl App {
                             rowmenu::row_menu(ui, r, cell, sel, &mctx, &mut acts)
                         })
             });
+        gloss(ui, central.response.rect);
         if !acts.is_empty() {
             let ctx = ui.ctx().clone();
             self.apply(&ctx, acts);
@@ -1472,6 +1517,9 @@ impl eframe::App for App {
         // frame is counted, timed and spaced on its first pass only.
         let first_pass = ui.ctx().current_pass_index() == 0;
         self.glass_tick(ui);
+        if self.wallpaper_only {
+            return;
+        }
         if first_pass {
             self.engine.repaint.frame_started();
         }
@@ -1767,7 +1815,10 @@ mod picker_tests {
         h.run();
         h.get_by_label("Pause").click();
         h.run();
-        assert!(!lock(&h.state().engine.shared).is_paused(), "a disabled button must not act");
+        assert!(
+            !lock(&h.state().engine.shared).is_paused(),
+            "a disabled button must not act"
+        );
         assert!(!h.state().pause_allowed());
         h.state().toggle_pause();
         assert!(

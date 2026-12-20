@@ -87,6 +87,28 @@ impl App {
         }
     }
 
+    /// The four Frosted glass choices (menu, Settings and the tour share this).
+    pub(super) fn frost_choices(&mut self, ui: &mut egui::Ui) {
+        use crate::settings::Frost;
+        let mut pick = None;
+        ui.horizontal(|ui| {
+            for f in Frost::ALL {
+                if ui.selectable_label(self.frost == f, f.name()).clicked() {
+                    pick = Some(f);
+                }
+            }
+        });
+        if let Some(f) = pick {
+            self.set_frost(ui.ctx(), f);
+        }
+        let hint = if self.frost_blocked {
+            "Windows has transparency effects off (or battery saver on), so the solid theme is used."
+        } else {
+            "Off: solid. Mica: the wallpaper, tinted. Acrylic: a real blur. Strong: Acrylic with a lighter tint."
+        };
+        ui.label(RichText::new(hint).color(theme::dim()));
+    }
+
     /// Starts the thread that sends notices to Windows while the window is minimized.
     pub fn start_notifier(&self) {
         crate::notify::spawn_watcher(
@@ -127,15 +149,7 @@ impl App {
             {
                 self.set_privacy(on);
             }
-            ui.horizontal(|ui| {
-                use crate::settings::GlassMode;
-                ui.label("Glass");
-                for (m, name) in [(GlassMode::Auto, "Auto"), (GlassMode::On, "On"), (GlassMode::Off, "Off")] {
-                    ui.selectable_value(&mut self.glass_mode, m, name).on_hover_text(
-                        "Auto follows Windows (transparency effects, battery saver). Applies at the next start.",
-                    );
-                }
-            });
+            ui.menu_button("Frosted glass", |ui| self.frost_choices(ui));
             ui.checkbox(&mut self.toasts_on, "Pop-up notices")
                 .on_hover_text("Alerts, first internet use and camera or microphone use. Info-level events never pop up.");
             ui.horizontal(|ui| {

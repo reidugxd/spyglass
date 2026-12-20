@@ -138,6 +138,15 @@ impl App {
                     theme::apply_visuals(ctx);
                     self.glass_done = true;
                 }
+                Err(e)
+                    if self.glass_kind == backdrop::Kind::Strong
+                        && e != backdrop::WINDOW_NOT_FOUND =>
+                {
+                    // The undocumented API is gone or refused: the documented Acrylic instead.
+                    eprintln!("spyglass-gui: Strong frost unavailable ({e}); using Acrylic");
+                    self.glass_kind = backdrop::Kind::Acrylic;
+                    ctx.request_repaint();
+                }
                 Err(e) if self.glass_tries > 60 => {
                     eprintln!("spyglass-gui: no system backdrop ({e}); using the solid theme");
                     self.glass_done = true;
@@ -146,5 +155,31 @@ impl App {
             }
         }
         self.glass_tries += 1;
+    }
+
+    /// Applies a new Frosted glass choice while running: the window's transparency and its
+    /// backdrop change at once (back to the solid theme for Off, or when Windows says no).
+    pub fn set_frost(&mut self, ctx: &egui::Context, f: crate::settings::Frost) {
+        self.frost = f;
+        let kind = backdrop::decide(
+            f,
+            backdrop::transparency_enabled(),
+            backdrop::battery_saver(),
+        );
+        self.frost_blocked = f != crate::settings::Frost::Off && kind == backdrop::Kind::None;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Transparent(
+            kind != backdrop::Kind::None,
+        ));
+        if kind == backdrop::Kind::None {
+            let _ = backdrop::apply("Spyglass", backdrop::Kind::None);
+            theme::set_glass(false);
+            theme::apply_visuals(ctx);
+            self.glass_done = true;
+        } else {
+            self.glass_done = false;
+            self.glass_tries = 1;
+        }
+        self.glass_kind = kind;
+        ctx.request_repaint();
     }
 }

@@ -780,3 +780,21 @@ Final gates with the shipped default (Auto -> Mica) after the restyle: idle 0.00
 A glass-on screenshot check cannot show the real system material (the egui screenshot is the framebuffer only), so the look was judged
 with `--faux-bg` over a dark, a bright and a busy test wallpaper (`docs/screens/glass-*.png`); screen capture of the desktop was NOT used
 (it also captures other people's windows).
+
+
+## 32. Frosted glass modes (cards, new look; 2026-12-21; remote session: none in every run)
+
+`bench\gui-bench.ps1 -Sections startup,idle,feed -ExtraText "--backdrop <kind>"`, medians of seconds 6-25 (summary `bench/results/2026-12-21/summary-gui.md`).
+
+| | none (solid) | Mica | Acrylic | Strong (default) |
+|---|---|---|---|---|
+| first frame since process (window only) | 307 ms | 374 ms | 334 ms | 314 ms |
+| idle CPU, window visible | 0.00 % | 0.00 % | 0.00 % | 0.00 % |
+| idle working set | 70 MB | 70 MB | 70 MB | 83 MB |
+| frame CPU p99 at 10k events/s | 2.33 ms | 1.62 ms | 2.20 ms | 2.69 ms |
+| frame CPU p99 at 50k events/s | 3.07 ms | 3.14 ms | 3.17 ms | 5.01 ms |
+| process CPU at 50k events/s | 26.3 % | 26.2 % | 31.0 % | 29.4 % |
+
+All gates hold (idle 0 %, p99 < 8 ms at 10k and 50k). Strong costs the most: +13 MB at idle (a transparent, alpha-blended surface) and a p99 of 5.0 ms at 50k events/s (max 9.0 ms), still under the gate. GPU/dwm.exe cost was NOT measured (the numbers are our process' frame CPU). Single runs per mode on a machine with ambient load: differences of 1 ms are within noise.
+
+Readability on real pixels (`bench/glass-rig.ps1` + `bench/glass-contrast.py`, bright and busy test wallpaper windows of ours behind a blurred Spyglass): all 16 region/colour pairs pass 4.5:1 for Strong. Findings of the diagnosis: the system backdrop was applied and the clear colour transparent from the start; the problem was opaque panel fills and flush panels. Windows draws Mica/Acrylic flat gray when the window is not active (Acrylic measured as constant 84,84,84), which Strong (accent policy) does not.

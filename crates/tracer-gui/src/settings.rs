@@ -11,21 +11,43 @@ use std::path::{Path, PathBuf};
 /// The store sizes the window offers (also the only ones a settings file may name).
 pub const STORE_PRESETS_MB: [usize; 3] = [64, 150, 512];
 
-/// Glass: follow Windows (transparency effects on, not in battery saver), force on, or solid navy.
+/// "Frosted glass" (our own name): how much of the desktop shows through the window, blurred.
+/// Every choice but Off still falls back to the solid theme when Windows has "Transparency effects"
+/// off or is in battery saver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum GlassMode {
-    #[default]
-    Auto,
-    On,
+pub enum Frost {
+    /// The solid navy window.
     Off,
+    /// Windows' Mica: the wallpaper, softly tinted, no blur of windows behind.
+    Mica,
+    /// Windows' Acrylic: a blur of what is behind the window (Windows draws it flat gray whenever
+    /// the window is not the active one).
+    Acrylic,
+    /// Acrylic with a low tint of our own (undocumented Windows API, falls back to Acrylic). The
+    /// default: it stays frosted when the window is inactive, which the documented materials do not.
+    #[default]
+    Strong,
+}
+
+impl Frost {
+    pub const ALL: [Frost; 4] = [Frost::Off, Frost::Mica, Frost::Acrylic, Frost::Strong];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Frost::Off => "Off",
+            Frost::Mica => "Mica",
+            Frost::Acrylic => "Acrylic",
+            Frost::Strong => "Strong",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Glass look (a system backdrop behind translucent panels); applied at the next start.
-    pub glass: GlassMode,
+    /// Frosted glass (a system backdrop behind translucent cards).
+    pub frost: Frost,
     /// Simple mode (plain words) or Advanced; Simple on first run.
     pub simple: bool,
     pub hide_time_column: bool,
@@ -53,7 +75,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            glass: GlassMode::Auto,
+            frost: Frost::default(),
             simple: true,
             hide_time_column: false,
             hide_pid_column: false,

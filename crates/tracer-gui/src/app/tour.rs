@@ -96,6 +96,11 @@ impl App {
                 ui.label(RichText::new(title).font(theme::bold_font(18.0)));
                 ui.add_space(6.0);
                 ui.label(text);
+                if last {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Frosted glass").font(theme::bold_font(14.0)));
+                    self.frost_choices(ui);
+                }
                 ui.add_space(14.0);
                 ui.horizontal(|ui| {
                     if ui.button("Skip tour").clicked() {

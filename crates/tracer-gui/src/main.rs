@@ -103,6 +103,14 @@ struct Args {
     #[arg(long, hide = true)]
     demo_privacy: bool,
 
+    /// With --faux-bg: show only the wallpaper (a backdrop window for measurements).
+    #[arg(long, hide = true)]
+    wallpaper_only: bool,
+
+    /// Window position in points, e.g. 120,100 (measurement rigs).
+    #[arg(long, hide = true, value_name = "X,Y")]
+    window_pos: Option<String>,
+
     /// Window material: none, mica or acrylic (default: follow the Glass setting and Windows).
     #[arg(long, hide = true, value_name = "KIND")]
     backdrop: Option<String>,
@@ -273,22 +281,24 @@ fn main() -> eframe::Result {
     let glass_kind = match args.backdrop.as_deref().and_then(backdrop::Kind::parse) {
         Some(k) => k,
         None if args.faux_bg.is_some() => backdrop::Kind::None,
-        None if backdrop::decide(
-            settings.glass,
+        None => backdrop::decide(
+            settings.frost,
             backdrop::transparency_enabled(),
             backdrop::battery_saver(),
-        ) =>
-        {
-            backdrop::DEFAULT_KIND
-        }
-        None => backdrop::Kind::None,
+        ),
     };
     let faux = args.faux_bg.clone();
-    let viewport = eframe::egui::ViewportBuilder::default()
+    let args_wallpaper_only = args.wallpaper_only;
+    let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_transparent(glass_kind != backdrop::Kind::None)
         .with_title("Spyglass")
         .with_inner_size(size)
         .with_min_inner_size([800.0, 420.0]);
+    if let Some((x, y)) = args.window_pos.as_deref().and_then(|s| s.split_once(','))
+        && let (Ok(x), Ok(y)) = (x.trim().parse::<f32>(), y.trim().parse::<f32>())
+    {
+        viewport = viewport.with_position([x, y]);
+    }
     let options = eframe::NativeOptions {
         viewport,
         ..Default::default()
@@ -316,6 +326,7 @@ fn main() -> eframe::Result {
             a.configure(settings.clone(), settings_path.clone(), force_tour);
             a.start_notifier();
             a.set_glass_plan(glass_kind, faux.as_deref());
+            a.wallpaper_only = args_wallpaper_only;
             a.open_window(open.as_deref());
             if demo_privacy {
                 tracer_view::privacy::set_identity("someone", "DEMO-PC");

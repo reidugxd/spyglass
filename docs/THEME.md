@@ -3,20 +3,35 @@
 Source of truth: `crates/tracer-gui/src/theme.rs` (data + tests). System backdrop FFI: `crates/tracer-gui/src/backdrop.rs`
 (small unsafe module, `// SAFETY:` on every call, read-only registry and power queries).
 
-## Materials
-- **L0** the window behind everything: the Windows 11 system backdrop (Mica by default; Acrylic works too) through a transparent
-  eframe viewport (`with_transparent` + `DWMWA_SYSTEMBACKDROP_TYPE`, dark title bar via `DWMWA_USE_IMMERSIVE_DARK_MODE`,
-  `DwmExtendFrameIntoClientArea(-1)`); DWM is asked back for the material and must report it, otherwise the solid theme is kept.
-- **L1** panels: navy `#111A2E` at alpha 214 (84 %). **L2** floating layers (windows, menus, toasts): alpha 230 + soft shadow.
-  The **table backing** is alpha 244: near-opaque, rows stay crisp. The **thermal strip** is untouched: it is the light behind the glass.
-- Every flush glass panel gets a faint specular sheen, a 1 px light rim on top and a darker 1 px line below (`gloss`); floating layers
-  get a rim stroke instead. Solid fallback (glass off) = the old flat navy, same radii and pills.
-- Glass text colours: `dim()` (#B4BFD4) and `alarm()` (#FFA0A3) replace the secondary and failure text colours while glass is on.
+## Materials (revised 2026-12-21 after the owner's feedback: the first version was nearly opaque)
+- **Diagnosis of the first version.** The DWM backdrop WAS applied (read back from DWM) and the clear colour WAS transparent; the fault was
+  the panel fills (84-98 % opaque, a rule that required AA over theoretical pure white) and flush full-width panels that left no window
+  showing between them. Also, the documented materials (Mica, Acrylic) are drawn FLAT gray by Windows whenever the window is not the
+  active one (measured: Acrylic = constant 84,84,84 behind an inactive window).
+- **L0** the window itself: the frosted desktop. Default **Strong**: acrylic blur with our own low tint (navy at 34 %) through
+  `SetWindowCompositionAttribute(ACCENT_ENABLE_ACRYLICBLURBEHIND)`. It is UNDOCUMENTED (see Risks). Documented alternatives: Acrylic
+  (`DWMSBT_TRANSIENTWINDOW`), Mica (`DWMSBT_MAINWINDOW`), Off (solid navy). No body text sits directly on L0.
+- **L1** cards (toolbar, strip, filters, table, drawer, status): `CARD_TINT` navy at alpha 160 (table backing 150), 10 px radius, a 1 px
+  white hairline (12 %), a faint sheen fading out below the top edge, and an 8 px gap between cards through which the frost shows.
+- **L2** floating layers (windows, menus, toasts): navy at alpha 230, 12 px radius, hairline, soft shadow.
+- The thermal strip stays vivid (it is the light behind the glass). Toggles and the active segmented control get a soft accent glow
+  (a wide faint ring plus a tight bright one).
+- With glass off the same layout is the old flat navy (no gaps, no rounding).
 
-## Why those alphas (tests, not opinions)
-`glass_text_passes_aa_over_the_worst_backdrop` composites every glass surface over pure white AND pure black and requires WCAG AA
-(4.5:1) for each text colour used on it. With the palette's original secondary text, L1 needed 92 % opacity (barely glass); brighter
-glass-only text colours let it drop to 84 %. Change an alpha or a colour and the test says whether it still passes.
+## Readability: measured on real pixels
+`bench/glass-rig.ps1` opens an opaque test wallpaper window (ours) and, on top of it, Spyglass with the backdrop under test, and copies the
+rectangle of the Spyglass window to a PNG (only our own windows are involved). `bench/glass-contrast.py` removes the text with a
+minimum filter, takes the 99th-percentile brightness of what is left behind the text in each region, and computes WCAG contrast of the
+theme's text colours against it. Both a bright and a busy wallpaper, Strong and Acrylic: every region passes 4.5:1 (lowest: secondary
+text on the toolbar card over the bright wallpaper, ~5). A unit test (`card_text_passes_aa_on_a_tinted_blurred_backdrop`) keeps the same
+model in CI using the measured L0 colour of the bright case (142,146,153).
+
+## Risks of Strong
+`SetWindowCompositionAttribute` is not documented by Microsoft: a Windows update can change or remove it. It is looked up with
+`GetProcAddress` (never linked); a missing export or a refusal becomes an error and the window falls back to the documented Acrylic (one
+line on stderr). It is a setting, not the only path: Frosted glass = Off / Mica / Acrylic / Strong (Settings, Tools menu, last tour step;
+applies immediately). Known downside of the acrylic accent on some builds: window dragging can feel heavier; cost measured in
+BENCHMARKS section 32.
 
 ## Shapes and motion
 Radii: window content 12, panels 10, buttons 8, toggles/chips/segmented controls fully round (255). Focus ring 2 px accent.
@@ -24,7 +39,7 @@ Transitions are 150 ms, started only by input (hover, open/close); `animation_ti
 nothing animates on its own, so an idle window stays at 0 % CPU (measured, BENCHMARKS 31).
 
 ## When glass is off
-Settings (Tools > Glass: Auto / On / Off, applied at the next start). **Auto** follows Windows: off when "Transparency effects" is off
+Settings (Tools > Frosted glass: Off / Mica / Acrylic / Strong). Every choice but Off follows Windows: solid when "Transparency effects" is off
 (`HKCU\...\Themes\Personalize\EnableTransparency`, read only) or battery saver is on. An unsupported build (Windows 10) answers
 E_INVALIDARG: the solid theme is used and one line is printed to stderr, no error dialog. CLI-less test aids: `--backdrop none|mica|acrylic`,
 `--faux-bg dark|bright|busy` (a test wallpaper behind translucent panels, for screenshots), `--open details|feed|...`.

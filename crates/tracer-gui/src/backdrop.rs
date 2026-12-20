@@ -28,6 +28,9 @@ pub enum Kind {
     Mica,
     /// `DWMSBT_TRANSIENTWINDOW`: blurs what is behind the window.
     Acrylic,
+    /// Acrylic blur with our own low tint through `SetWindowCompositionAttribute`
+    /// (`ACCENT_ENABLE_ACRYLICBLURBEHIND`). UNDOCUMENTED: see [`strong`].
+    Strong,
 }
 
 impl Kind {
@@ -36,15 +39,16 @@ impl Kind {
             "none" | "off" => Some(Kind::None),
             "mica" => Some(Kind::Mica),
             "acrylic" => Some(Kind::Acrylic),
+            "strong" => Some(Kind::Strong),
             _ => None,
         }
     }
 
     fn dwm_value(self) -> i32 {
         match self {
-            Kind::None => 1,    // DWMSBT_NONE
-            Kind::Mica => 2,    // DWMSBT_MAINWINDOW
-            Kind::Acrylic => 3, // DWMSBT_TRANSIENTWINDOW
+            Kind::None | Kind::Strong => 1, // DWMSBT_NONE (Strong blurs through the accent policy)
+            Kind::Mica => 2,                // DWMSBT_MAINWINDOW
+            Kind::Acrylic => 3,             // DWMSBT_TRANSIENTWINDOW
         }
     }
 }
@@ -90,11 +94,14 @@ pub fn is_minimized(title: &str) -> bool {
     own_window(title).is_some_and(|h| unsafe { IsIconic(h) }.as_bool())
 }
 
+/// The error of [`apply`] while the window does not exist yet (the first frames): just retry.
+pub const WINDOW_NOT_FOUND: &str = "window not found";
+
 /// Sets the backdrop and the dark title bar on our window titled `title`. `Err` carries what
 /// failed (an old Windows build answers E_INVALIDARG): the caller then keeps the solid theme.
 pub fn apply(title: &str, kind: Kind) -> Result<(), String> {
     let wins = own_windows(title);
-    let hwnd = *wins.first().ok_or("window not found")?;
+    let hwnd = *wins.first().ok_or(WINDOW_NOT_FOUND)?;
     let dark: i32 = 1;
     // SAFETY: `hwnd` is our own live window; the attribute value points at a 4-byte int that
     // outlives the call, and the size passed is 4.
@@ -132,6 +139,11 @@ pub fn apply(title: &str, kind: Kind) -> Result<(), String> {
             4,
         )
         .map_err(|e| format!("read back: {e}"))?;
+        if kind == Kind::Strong {
+            strong(hwnd, STRONG_TINT_ARGB)?;
+        } else if kind == Kind::None {
+            let _ = strong_off(hwnd);
+        }
         if got != kind.dwm_value() {
             return Err(format!(
                 "DWM reports backdrop {got}, wanted {}",
@@ -140,6 +152,82 @@ pub fn apply(title: &str, kind: Kind) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The tint of the Strong material, 0xAARRGGBB: our navy at about 34 %. Low on purpose: the blurred
+/// desktop must read clearly through it; text never sits directly on it (it sits on cards).
+pub const STRONG_TINT_ARGB: u32 = 0x57_0A_12_24;
+
+#[repr(C)]
+struct AccentPolicy {
+    state: u32,
+    flags: u32,
+    /// ABGR.
+    gradient_color: u32,
+    animation_id: u32,
+}
+
+#[repr(C)]
+struct CompositionAttribData {
+    attrib: u32,
+    data: *mut c_void,
+    size: usize,
+}
+
+type SetWca = unsafe extern "system" fn(HWND, *mut CompositionAttribData) -> i32;
+
+/// `SetWindowCompositionAttribute` from user32, looked up at run time. It is NOT documented by
+/// Microsoft: it can change or disappear in any Windows update, so it is only an option (Frosted
+/// glass: Strong), it is looked up instead of linked, and any failure becomes an `Err` that makes the
+/// caller fall back to the documented Acrylic. It has worked since Windows 10 1803.
+fn set_wca() -> Option<SetWca> {
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows::core::{PCSTR, w};
+    // SAFETY: loading user32 (already loaded in every GUI process) and looking up one export by name.
+    unsafe {
+        let m = LoadLibraryW(w!("user32.dll")).ok()?;
+        let p = GetProcAddress(m, PCSTR(c"SetWindowCompositionAttribute".as_ptr().cast()))?;
+        // SAFETY (transmute): the export has exactly this signature on every Windows version that
+        // has it (BOOL WINAPI SetWindowCompositionAttribute(HWND, WINDOWCOMPOSITIONATTRIBDATA*)).
+        Some(std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            SetWca,
+        >(p))
+    }
+}
+
+fn accent(hwnd: HWND, state: u32, argb: u32) -> Result<(), String> {
+    let f = set_wca().ok_or("SetWindowCompositionAttribute is not available")?;
+    // The API wants ABGR.
+    let abgr =
+        (argb & 0xFF00_0000) | ((argb & 0xFF) << 16) | (argb & 0xFF00) | ((argb >> 16) & 0xFF);
+    let mut p = AccentPolicy {
+        state,
+        flags: 0,
+        gradient_color: abgr,
+        animation_id: 0,
+    };
+    let mut d = CompositionAttribData {
+        attrib: 19, // WCA_ACCENT_POLICY
+        data: &mut p as *mut AccentPolicy as *mut c_void,
+        size: size_of::<AccentPolicy>(),
+    };
+    // SAFETY: `hwnd` is our own window; `d` points at `p`, both alive for the call, with the sizes
+    // the API expects.
+    let ok = unsafe { f(hwnd, &mut d) };
+    if ok == 0 {
+        Err("SetWindowCompositionAttribute refused the accent policy".into())
+    } else {
+        Ok(())
+    }
+}
+
+fn strong(hwnd: HWND, tint_argb: u32) -> Result<(), String> {
+    accent(hwnd, 4, tint_argb) // ACCENT_ENABLE_ACRYLICBLURBEHIND
+}
+
+fn strong_off(hwnd: HWND) -> Result<(), String> {
+    accent(hwnd, 0, 0) // ACCENT_DISABLED
 }
 
 /// Windows' "Transparency effects" setting (read-only). `None` when it cannot be read.
@@ -175,46 +263,56 @@ pub fn animations_enabled() -> bool {
     ok.is_err() || on.as_bool()
 }
 
-/// The backdrop used when glass is on and nothing else was asked for (chosen from the spike
-/// numbers, BENCHMARKS section 31).
-pub const DEFAULT_KIND: Kind = Kind::Mica;
-
-/// Whether glass should be on: the setting, then (for Auto) Windows' own preferences.
+/// The material to use: the choice, unless Windows says no (transparency effects off, battery saver).
 pub fn decide(
-    mode: crate::settings::GlassMode,
+    choice: crate::settings::Frost,
     transparency: Option<bool>,
     battery_saver: bool,
-) -> bool {
-    use crate::settings::GlassMode;
-    match mode {
-        GlassMode::Off => false,
-        GlassMode::On => true,
-        GlassMode::Auto => transparency != Some(false) && !battery_saver,
+) -> Kind {
+    use crate::settings::Frost;
+    if transparency == Some(false) || battery_saver {
+        return Kind::None;
+    }
+    match choice {
+        Frost::Off => Kind::None,
+        Frost::Mica => Kind::Mica,
+        Frost::Acrylic => Kind::Acrylic,
+        Frost::Strong => Kind::Strong,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::GlassMode::{Auto, Off, On};
 
     #[test]
-    fn auto_follows_windows_and_the_setting_overrides() {
-        assert!(decide(Auto, Some(true), false));
-        assert!(decide(Auto, None, false), "unknown = leave it on");
-        assert!(
-            !decide(Auto, Some(false), false),
+    fn the_choice_is_used_unless_windows_says_no() {
+        use crate::settings::Frost::*;
+        assert_eq!(decide(Acrylic, Some(true), false), Kind::Acrylic);
+        assert_eq!(
+            decide(Strong, None, false),
+            Kind::Strong,
+            "unknown = leave it on"
+        );
+        assert_eq!(decide(Mica, Some(true), false), Kind::Mica);
+        assert_eq!(decide(Off, Some(true), false), Kind::None);
+        assert_eq!(
+            decide(Acrylic, Some(false), false),
+            Kind::None,
             "transparency effects off"
         );
-        assert!(!decide(Auto, Some(true), true), "battery saver");
-        assert!(decide(On, Some(false), true));
-        assert!(!decide(Off, Some(true), false));
+        assert_eq!(
+            decide(Strong, Some(true), true),
+            Kind::None,
+            "battery saver"
+        );
     }
 
     #[test]
     fn kinds_parse() {
         assert_eq!(Kind::parse("Mica"), Some(Kind::Mica));
         assert_eq!(Kind::parse("acrylic"), Some(Kind::Acrylic));
+        assert_eq!(Kind::parse("strong"), Some(Kind::Strong));
         assert_eq!(Kind::parse("none"), Some(Kind::None));
         assert_eq!(Kind::parse("x"), None);
     }

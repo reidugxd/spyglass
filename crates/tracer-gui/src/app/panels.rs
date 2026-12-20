@@ -346,6 +346,9 @@ impl App {
             .frame(floating(16, 14))
             .show(ctx, |ui| {
                 ui.set_max_width(440.0);
+                ui.label(RichText::new("Frosted glass").font(theme::bold_font(14.0)));
+                self.frost_choices(ui);
+                ui.add_space(8.0);
                 ui.label(format!("Programs known to have used the internet: {}", number(known as u64)));
                 ui.label(
                     RichText::new("A program not on this list raises a \"first internet connection\" alert. Only program names are stored, in %APPDATA%\\Spyglass\\known-programs.txt.")
