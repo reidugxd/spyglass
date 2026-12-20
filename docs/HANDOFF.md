@@ -61,7 +61,6 @@ Per `CLAUDE.md`: implement the steps in order **without waiting between them**. 
 - CLI idle RAM target (<15 MB): not met under ambient load (about 19 MB at 10k events/s). Reported, target not tuned.
 - 64 MB burst memory gate: not met (88-96 MB against 82.5). About 100-150 MB of non-heap memory during a 2M events/s external burst is a
   KNOWN LIMITATION and is no longer chased. Default queue budget is 32 MB (owner decision 2026-12-14).
-- M6 is marked "owner review pending" in `CLAUDE.md`; `PROJECT-STATE.md` notes "TUI kept as is" (2026-12-14). Confirm with the owner if it matters.
 - A hard kill (`taskkill /f`, End task) leaves the ETW session until the next start or `spyglass --cleanup` (documented; no watchdog, owner decision).
 - Backlog after M8: registry key rundown (top priority), file rundown, opt-in registry value read, filter language, stack traces,
   launch-and-trace (non-elevated), saved filter presets, opening a saved JSONL in the GUI, an installer.
@@ -100,7 +99,7 @@ cargo build --release --workspace
 
 - Reply in the language the owner writes in (Romanian or English); code, comments, commits and docs in English.
 - Commits: author `reidugxd` (repo-local git config, GitHub noreply email). End every commit message with
-  `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. **No `git push`.**
+  the model that did the work (e.g. `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`) or `Co-Authored-By: Claude <noreply@anthropic.com>`. `git push` only where the owner authorized it (one private backup repo, 2026-12-20).
 - Follow "Token efficiency" in `CLAUDE.md`. `/code-review` at the end of milestones that touch `etw-core` or the pipeline.
 - The owner `/clear`s between milestones, so update `CLAUDE.md` and `docs/` before calling a step done.
 - If something is ambiguous, pick the safer option and write it down; do not stop to ask unless the brief says STOP.

@@ -397,7 +397,7 @@ build step. Findings and open items: section 0. RAM is reported as two numbers a
 changed, what was found and what is still open. **Gate status: flat soak MET (60 min); 64 MB budget burst NOT met (88-96 MB against 82.5); ~100-150 MB of non-heap private memory during a 2M events/s external burst is unexplained.**
 `/code-review medium` was run and its six findings are fixed.
 
-**M6 - Live TUI ("the reel view"): DONE (owner review pending).** Two crates. Everything that is not drawing code goes into a new crate,
+**M6 - Live TUI ("the reel view"): DONE (owner approved the TUI after review, 2026-12-14).** Two crates. Everything that is not drawing code goes into a new crate,
 `crates/tracer-view`, shared with the desktop GUI (M7):
 - a bounded event store (byte budget, like the queue);
 - live filters (process, ops, path substring, failures only);
@@ -491,6 +491,8 @@ Keeps every M7 speed target (idle 0 % CPU, frame p99 < 8 ms, no per-frame alloca
 Step 0 facts: picker rows never got the click (fixed + test); URLs/Explorer launch through the unelevated desktop shell (`--selftest-launch` from an elevated shell: helper Medium); columns draggable, saved; etw-core flake = heap-swinging test vs two-read `vm_summary` (serialized, cause by analysis).
 Step 1 facts: providers Kernel-Network + DNS-Client in `etw-core/provider.rs` (ETW-NOTES "M8 network"), `OpKind::Net` (GUI default on, CLI opt-in `-o net`), `tracer-engine/normalize/network.rs` + `state/net.rs` (per-connection per-second buckets, IP->domain), `tracer-geo` crate (bundled DB-IP Lite country + ASN, gz in `data/`, CC BY 4.0, attribution in About/README), `tracer-engine/alerts.rs` (AlertEngine: first-internet-connection rule), `tracer-view/insights.rs` (Internet view data, bytes written per program, alerts), GUI `app/panels.rs` (Internet, Alerts, Settings "forget known programs", About), known programs in `%APPDATA%\Spyglass\known-programs.txt`, 14 new Phosphor icons in the font subset. One stress run: 0 drops, 0 ETW lost at 13.9k events/s (BENCHMARKS 27); the formal gate is in step 5.
 **TODO (not started):**
+- [ ] OWNER manual checks (cannot be done by the agent): the Internet and Alerts views on screen; a real URL launch and Explorer launch from the elevated window; the process picker during a capture and in a non-elevated window.
+- [ ] DECIDE in step 5, with numbers: does the DB-IP MMDB (~9.5 MB) stay embedded in the binary, or ship as a separate lazily-loaded file?
 - [ ] STEP 1 leftovers: network-event Simple-mode plain sentence polish; strip counting network is automatic (verify visually); a screenshot of the Internet view; commit-time `/code-review` is part of step 5.
 - [ ] STEP 2 camera/microphone/location watcher (ConsentStore, read-only history, toolbar indicator, toast; synthetic tests only).
 - [ ] STEP 3 behavior alerts (rules as TOML, persistence/credential/masquerade/defense-evasion/ransomware/process-chain/ETW self-protection, signer-adjusted severity, allowlist, the two network-aware rules).
