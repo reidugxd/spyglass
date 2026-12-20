@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use tracer_engine::alerts::{Alert, AlertEngine};
+use tracer_engine::consent::{ConsentTracker, ConsentUse, Recent};
 use tracer_engine::model::{Event, Kind, Op};
 
 /// Alerts kept (oldest dropped first).
@@ -35,6 +36,10 @@ pub struct Insights {
     /// program (lowercase) -> display name, hosts
     net: HashMap<String, (String, HashMap<String, Remote>)>,
     written: HashMap<String, (String, u64)>,
+    consent: ConsentTracker,
+    /// Starts and stops seen live since the last [`Insights::take_consent_events`] (for toasts).
+    consent_pending: Vec<ConsentUse>,
+    consent_gen: u64,
 }
 
 impl Insights {
@@ -48,6 +53,12 @@ impl Insights {
     pub fn observe(&mut self, e: &Event) {
         match (e.kind, e.op) {
             (Kind::Network, _) => self.observe_net(e),
+            (Kind::Registry, Op::SetValue) => {
+                if let Some(u) = self.consent.observe(e) {
+                    self.consent_pending.push(u);
+                    self.consent_gen += 1;
+                }
+            }
             (Kind::File, Op::Write) => {
                 if let (Some(p), Some(n)) = (
                     e.process.as_deref(),
@@ -127,6 +138,30 @@ impl Insights {
             Op::Connect | Op::Accept => r.connections += 1,
             _ => {}
         }
+    }
+
+    /// Windows' own camera / microphone / location record, read at start-up (read-only).
+    pub fn set_consent_history(&mut self, recent: Vec<Recent>) {
+        self.consent.set_history(recent);
+        self.consent_gen += 1;
+    }
+
+    /// Who is using a device right now, per Windows' record plus live writes.
+    pub fn consent_active(&self) -> Vec<ConsentUse> {
+        self.consent.active().into_iter().cloned().collect()
+    }
+
+    pub fn consent_recent(&self) -> &[Recent] {
+        self.consent.recent()
+    }
+
+    pub fn consent_generation(&self) -> u64 {
+        self.consent_gen
+    }
+
+    /// Live starts/stops not yet shown as a toast.
+    pub fn take_consent_events(&mut self) -> Vec<ConsentUse> {
+        std::mem::take(&mut self.consent_pending)
     }
 
     /// The Internet view: for each program, its remote hosts, busiest first.
@@ -256,5 +291,32 @@ mod tests {
         i.observe(&w);
         i.observe(&w);
         assert_eq!(i.written(), vec![("A.exe".to_owned(), 8192)]);
+    }
+
+    #[test]
+    fn consent_writes_become_active_use_and_pending_events() {
+        let mut ins = Insights::default();
+        let mut detail = Map::new();
+        detail.insert("value".into(), json!("LastUsedTimeStart"));
+        let e = Event {
+            ts: 5,
+            pid: 1,
+            tid: 0,
+            process: Some("svchost.exe".into()),
+            kind: Kind::Registry,
+            op: Op::SetValue,
+            path: Some(
+                "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\webcam\\NonPackaged\\C:#a#Zoom.exe"
+                    .into(),
+            ),
+            detail,
+            unresolved: false,
+        };
+        ins.observe(&e);
+        assert_eq!(ins.consent_active().len(), 1);
+        let pending = ins.take_consent_events();
+        assert_eq!(pending.len(), 1);
+        assert!(ins.take_consent_events().is_empty());
+        assert_eq!(pending[0].sentence(), "Zoom.exe started using the camera");
     }
 }

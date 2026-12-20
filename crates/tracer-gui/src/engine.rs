@@ -685,6 +685,9 @@ impl Engine {
                     }
                 }
                 batch.extend(demo_network_events(t_end));
+                lock(&me.shared)
+                    .insights
+                    .set_consent_history(demo_consent(t_end));
                 lock(&me.shared).push_batch(batch);
                 me.set_recording(true);
                 me.set_phase(Phase::Synthetic(0));
@@ -842,37 +845,6 @@ fn demo_counts(t: f64) -> [(usize, usize); 3] {
     ]
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_demo_has_a_visible_burst_in_the_history() {
-        let cells: Vec<_> = (0..240)
-            .map(|b| demo_counts(-60.0 + (b as f64 + 0.5) * 0.25))
-            .collect();
-        let discord_peak = cells.iter().map(|c| c[0].1).max().unwrap();
-        let discord_quiet = cells.iter().map(|c| c[0].1).min().unwrap();
-        // A peak of about 7000/s is 1750 events per cell, the quiet level a few tens.
-        assert!(
-            discord_peak > 1_500 && discord_quiet < 60,
-            "{discord_peak} {discord_quiet}"
-        );
-        let steam_peak = cells.iter().map(|c| c[1].1).max().unwrap();
-        assert!(steam_peak > 500, "{steam_peak}");
-        // The burst sits in the middle of the minute, not at its edge.
-        let at = cells.iter().position(|c| c[0].1 == discord_peak).unwrap();
-        assert!((60..110).contains(&at), "{at}");
-    }
-
-    #[test]
-    fn the_filetime_clock_is_sane() {
-        let a = now_filetime();
-        assert!(a > 133_000_000_000_000_000, "{a}");
-        assert!(now_filetime() >= a);
-    }
-}
-
 /// A few made-up connections for the demo (the Internet and Alerts views have something to show).
 /// Fake names and documentation-range addresses only.
 fn demo_network_events(t_end: i64) -> Vec<tracer_engine::model::Event> {
@@ -943,4 +915,65 @@ fn demo_network_events(t_end: i64) -> Vec<tracer_engine::model::Event> {
         }
     }
     out
+}
+
+/// Made-up Windows camera/microphone history for the demo (fake app names).
+fn demo_consent(t_end: i64) -> Vec<tracer_engine::consent::Recent> {
+    use tracer_engine::consent::{Device, Recent};
+    let t = t_end as u64;
+    let min = 600_000_000u64;
+    vec![
+        Recent {
+            device: Device::Microphone,
+            app: "VoiceChat.exe".into(),
+            subkey: "C:#Apps#VoiceChat.exe".into(),
+            start: t - 3 * min,
+            stop: 0,
+        },
+        Recent {
+            device: Device::Camera,
+            app: "Microsoft.WindowsCamera".into(),
+            subkey: "Microsoft.WindowsCamera_8wekyb3d8bbwe".into(),
+            start: t - 600 * min,
+            stop: t - 590 * min,
+        },
+        Recent {
+            device: Device::Location,
+            app: "Maps.exe".into(),
+            subkey: "C:#Apps#Maps.exe".into(),
+            start: t - 3000 * min,
+            stop: t - 2990 * min,
+        },
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_demo_has_a_visible_burst_in_the_history() {
+        let cells: Vec<_> = (0..240)
+            .map(|b| demo_counts(-60.0 + (b as f64 + 0.5) * 0.25))
+            .collect();
+        let discord_peak = cells.iter().map(|c| c[0].1).max().unwrap();
+        let discord_quiet = cells.iter().map(|c| c[0].1).min().unwrap();
+        // A peak of about 7000/s is 1750 events per cell, the quiet level a few tens.
+        assert!(
+            discord_peak > 1_500 && discord_quiet < 60,
+            "{discord_peak} {discord_quiet}"
+        );
+        let steam_peak = cells.iter().map(|c| c[1].1).max().unwrap();
+        assert!(steam_peak > 500, "{steam_peak}");
+        // The burst sits in the middle of the minute, not at its edge.
+        let at = cells.iter().position(|c| c[0].1 == discord_peak).unwrap();
+        assert!((60..110).contains(&at), "{at}");
+    }
+
+    #[test]
+    fn the_filetime_clock_is_sane() {
+        let a = now_filetime();
+        assert!(a > 133_000_000_000_000_000, "{a}");
+        assert!(now_filetime() >= a);
+    }
 }

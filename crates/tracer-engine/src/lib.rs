@@ -4,6 +4,7 @@
 
 pub mod alerts;
 pub mod attribution;
+pub mod consent;
 pub mod filter;
 pub mod model;
 pub mod normalize;

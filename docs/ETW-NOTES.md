@@ -379,3 +379,9 @@ Fields (v4 TCP send/recv): `PID size daddr saddr dport sport startime endtime se
 - Only sizes and addresses exist; no payload.
 
 **Microsoft-Windows-DNS-Client** `{1C95126E-7EEA-49A9-A3FE-A378B03DDB4D}`, event 3008 (keywords 0x8000000000000000): `QueryName, QueryType, QueryOptions, QueryStatus, QueryResults`, logged under the ASKING process (header pid). `QueryResults` = `;`-separated, CNAMEs prefixed `type: 5 name`, e.g. `type: 5 www.microsoft.com-c-3.edgekey.net;2.17.117.222;`. Spyglass builds (pid, ip) -> QueryName from it.
+
+## M8 step 2: camera / microphone / location (ConsentStore)
+
+- Windows records the last use per app under `HK(CU|U\<sid>)\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\{webcam,microphone,location}\[NonPackaged\]<app>`; values `LastUsedTimeStart` / `LastUsedTimeStop` (REG_QWORD FILETIME). Non-packaged apps carry their path with `#` for `\`; packaged ones are `Publisher.App_hash`.
+- Live: a Kernel-Registry `SetValue` of those value names. Value DATA is not provided on this build, so an event only says "started" (Start written) or "stopped" (Stop written). The writes are made by a Windows service (not the app), so they appear only when the capture is not filtered to the app's own PID (watch-all or `reg` ops without a process filter).
+- Start-up history: read READ-ONLY (`KEY_READ`, `etw-core/regread.rs`), in use = Start > Stop. Tests use synthetic events and closures only; real values are never touched.

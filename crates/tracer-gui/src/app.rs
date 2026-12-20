@@ -58,6 +58,8 @@ pub struct App {
     focus_search: bool,
     internet_open: bool,
     alerts_open: bool,
+    privacy_open: bool,
+    toasts: Vec<(String, std::time::Instant)>,
     settings_open: bool,
     about_open: bool,
     internet_prog: Option<String>,
@@ -162,6 +164,8 @@ impl App {
             demo_menu: false,
             focus_search: false,
             internet_open: false,
+            privacy_open: false,
+            toasts: Vec::new(),
             alerts_open: false,
             settings_open: false,
             about_open: false,
@@ -277,6 +281,7 @@ impl App {
             Item::fixed(2).right(),                    // 6 help
             Item::fixed(7).right(),                    // 7 internet
             Item::fixed(1).right(),                    // 8 alerts
+            Item::fixed(3).right(),                    // 9 camera / microphone / location in use
         ];
         responsive::row(self, ui, &items, Self::target_item);
     }
@@ -396,6 +401,31 @@ impl App {
                     ui.close();
                 }
             }
+            9 => {
+                let act = lock(&self.engine.shared).insights.consent_active();
+                if let Some(first) = act.first() {
+                    let more = if act.len() > 1 {
+                        format!(" +{}", act.len() - 1)
+                    } else {
+                        String::new()
+                    };
+                    let text = format!("{} in use: {}{more}", first.device.short(), first.app);
+                    let r = ui.add(egui::Button::new(RichText::new(text).color(P.fail)).fill(
+                        if self.privacy_open {
+                            P.control_hover
+                        } else {
+                            P.raised
+                        },
+                    ));
+                    if r
+                        .on_hover_text("Windows' own record of which app uses the camera, microphone or location. Click for details.")
+                        .clicked()
+                    {
+                        self.privacy_open = !self.privacy_open;
+                        ui.close();
+                    }
+                }
+            }
             _ => {
                 if self.snap.capturing {
                     if ui.button("Stop").on_hover_text("Ctrl+E").clicked() {
@@ -470,6 +500,14 @@ impl App {
             let names = crate::settings::load_known_programs(&known);
             lock(&self.engine.shared).insights = tracer_view::insights::Insights::with_known(names);
             self.known_path = Some(known);
+            // Windows' own camera/microphone/location record, read-only, off the UI thread.
+            let shared = Arc::clone(&self.engine.shared);
+            let _ = std::thread::Builder::new()
+                .name("consent-history".into())
+                .spawn(move || {
+                    let h = tracer_engine::consent::read_history();
+                    lock(&shared).insights.set_consent_history(h);
+                });
         }
         self.saved = self.current_settings();
         self.settings_path = path;

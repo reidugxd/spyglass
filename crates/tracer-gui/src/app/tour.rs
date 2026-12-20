@@ -55,6 +55,10 @@ impl App {
                 self.tour = Some(0);
                 ui.close();
             }
+            if ui.button("Camera and microphone history").clicked() {
+                self.privacy_open = true;
+                ui.close();
+            }
             if ui.button("What the icons mean").clicked() {
                 self.legend_open = true;
                 ui.close();

@@ -6,6 +6,21 @@ use eframe::egui::{self, Align, Layout, RichText};
 use tracer_engine::alerts::Severity;
 use tracer_view::lock;
 
+/// "5 min ago" for a FILETIME.
+fn ago(filetime: u64) -> String {
+    let unix = (filetime / 10_000_000).saturating_sub(11_644_473_600);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let d = now.saturating_sub(unix);
+    match d {
+        0..=59 => "just now".to_owned(),
+        60..=3599 => format!("{} min ago", d / 60),
+        3600..=86399 => format!("{} h ago", d / 3600),
+        _ => format!("{} days ago", d / 86400),
+    }
+}
+
 fn mb(bytes: u64) -> String {
     if bytes >= 1_048_576 {
         format!("{:.1} MB", bytes as f64 / 1_048_576.0)
@@ -31,6 +46,7 @@ impl App {
         match which {
             Some("internet") => self.internet_open = true,
             Some("alerts") => self.alerts_open = true,
+            Some("privacy") => self.privacy_open = true,
             _ => {}
         }
     }
@@ -45,6 +61,10 @@ impl App {
                 let _ = crate::settings::append_known_programs(p, &names);
             }
         }
+        self.consent_toasts(ctx);
+        if self.privacy_open {
+            self.privacy_window(ctx);
+        }
         if self.internet_open {
             self.internet_window(ctx);
         }
@@ -56,6 +76,86 @@ impl App {
         }
         if self.about_open {
             self.about_window(ctx);
+        }
+    }
+
+    /// Turns live camera/microphone/location starts into short toasts (bottom right, 8 s).
+    fn consent_toasts(&mut self, ctx: &egui::Context) {
+        let events = lock(&self.engine.shared).insights.take_consent_events();
+        let now = std::time::Instant::now();
+        for u in events.iter().filter(|u| u.started) {
+            self.toasts
+                .push((format!("{} (Windows' record)", u.sentence()), now));
+        }
+        self.toasts
+            .retain(|(_, t)| now.duration_since(*t) < std::time::Duration::from_secs(8));
+        if self.toasts.is_empty() {
+            return;
+        }
+        egui::Area::new(
+            #[allow(deprecated)]
+            egui::Id::new("toasts"),
+        )
+        .anchor(egui::Align2::RIGHT_BOTTOM, [-16.0, -40.0])
+        .order(egui::Order::Tooltip)
+        .show(ctx, |ui| {
+            for (text, _) in &self.toasts {
+                bar(P.raised, 12, 8).show(ui, |ui| {
+                    ui.label(RichText::new(text).color(P.fail));
+                });
+                ui.add_space(4.0);
+            }
+        });
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+    }
+
+    fn privacy_window(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        let (active, recent) = {
+            let g = lock(&self.engine.shared);
+            (
+                g.insights.consent_active(),
+                g.insights.consent_recent().to_vec(),
+            )
+        };
+        egui::Window::new("Camera, microphone and location")
+            .open(&mut open)
+            .default_size([600.0, 360.0])
+            .frame(bar(P.raised, 14, 12))
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new("This is Windows' own record of which apps used these devices (read-only; Spyglass never changes it).")
+                        .color(P.secondary),
+                );
+                ui.add_space(6.0);
+                if active.is_empty() {
+                    ui.label("Nothing is using the camera, microphone or location right now.");
+                } else {
+                    for u in &active {
+                        ui.label(RichText::new(u.sentence()).color(P.fail));
+                    }
+                }
+                ui.add_space(8.0);
+                ui.label(RichText::new("Recent use").font(theme::bold_font(14.0)));
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    egui::Grid::new("consent_recent").striped(true).show(ui, |ui| {
+                        for r in recent.iter().take(60) {
+                            ui.label(r.device.short());
+                            ui.label(&r.app);
+                            ui.label(RichText::new(ago(r.start.max(r.stop))).color(P.secondary));
+                            if r.in_use() {
+                                ui.label(RichText::new("in use").color(P.fail));
+                            }
+                            ui.end_row();
+                        }
+                    });
+                    if recent.is_empty() {
+                        ui.label("No history found.");
+                    }
+                });
+            });
+        if !open {
+            self.privacy_open = false;
         }
     }
 

@@ -12,6 +12,7 @@ pub mod error;
 pub mod provider;
 pub mod queue;
 pub mod record;
+pub mod regread;
 pub mod session;
 pub mod tdh;
 pub mod time;
