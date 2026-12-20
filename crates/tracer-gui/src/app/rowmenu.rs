@@ -4,7 +4,7 @@
 //! and pushes [`Act`] values; `App::apply` performs them afterwards. Anything slow (hashing, the
 //! process lookup, launching) runs on a worker thread and reports back through the outbox.
 
-use super::{App, P, bar, number};
+use super::{App, P, floating, number};
 use crate::actions::{self, Launched, Launcher};
 use crate::theme;
 use eframe::egui::{self, RichText};
@@ -171,7 +171,7 @@ pub fn row_menu(
                 }
             }
             _ => {
-                ui.label(RichText::new("This event has no path").color(P.secondary));
+                ui.label(RichText::new("This event has no path").color(theme::dim()));
             }
         }
         if let Some(p) = &r.process
@@ -239,7 +239,8 @@ pub fn row_menu(
     });
     ui.menu_button("Search online", |ui| {
         ui.label(
-            RichText::new("Opens your browser with a web search for this text.").color(P.secondary),
+            RichText::new("Opens your browser with a web search for this text.")
+                .color(theme::dim()),
         );
         let mut item = |ui: &mut egui::Ui, label: &str, text: String| {
             if ui.button(label).clicked() {
@@ -360,7 +361,7 @@ impl App {
         let mut remove: Option<usize> = None;
         let (mut clear_before, mut clear_after, mut clear_all) = (false, false, false);
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Filters").color(P.secondary));
+            ui.label(RichText::new("Filters").color(theme::dim()));
             let chip = |ui: &mut egui::Ui, text: String, tint: egui::Color32| {
                 ui.add(
                     egui::Button::new(RichText::new(format!("{text}  ✕")).color(tint))
@@ -661,7 +662,7 @@ impl App {
                 .collapsible(false)
                 .resizable(false)
                 .open(&mut open)
-                .frame(bar(P.raised, 16, 14).stroke(egui::Stroke::NONE))
+                .frame(floating(16, 14))
                 .show(ctx, |ui| match d {
                     Dialog::Copyable { why, text } => {
                         ui.set_max_width(460.0);
@@ -691,7 +692,7 @@ impl App {
                         ui.add_space(4.0);
                         ui.label(
                             RichText::new("Only the fingerprint (hash) is sent. The file itself is never uploaded.")
-                                .color(P.secondary),
+                                .color(theme::dim()),
                         );
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
@@ -708,7 +709,7 @@ impl App {
                         ui.set_min_width(300.0);
                         let mut when = String::new();
                         tracer_view::style::time_of_day_into(&mut when, *ts);
-                        ui.label(RichText::new(format!("Around {when} (5 seconds)")).color(P.secondary));
+                        ui.label(RichText::new(format!("Around {when} (5 seconds)")).color(theme::dim()));
                         if list.is_empty() {
                             ui.label("Nothing was recorded then.");
                         }
@@ -730,7 +731,7 @@ impl App {
                         ui.set_min_width(380.0);
                         egui::Grid::new(("prog", *id)).num_columns(2).show(ui, |ui| {
                             let row = |ui: &mut egui::Ui, k: &str, v: &str| {
-                                ui.label(RichText::new(k).color(P.secondary));
+                                ui.label(RichText::new(k).color(theme::dim()));
                                 ui.label(RichText::new(v).font(theme::mono_font()));
                                 ui.end_row();
                             };

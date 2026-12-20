@@ -11,9 +11,21 @@ use std::path::{Path, PathBuf};
 /// The store sizes the window offers (also the only ones a settings file may name).
 pub const STORE_PRESETS_MB: [usize; 3] = [64, 150, 512];
 
+/// Glass: follow Windows (transparency effects on, not in battery saver), force on, or solid navy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GlassMode {
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Glass look (a system backdrop behind translucent panels); applied at the next start.
+    pub glass: GlassMode,
     /// Simple mode (plain words) or Advanced; Simple on first run.
     pub simple: bool,
     pub hide_time_column: bool,
@@ -41,6 +53,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            glass: GlassMode::Auto,
             simple: true,
             hide_time_column: false,
             hide_pid_column: false,

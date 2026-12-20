@@ -161,7 +161,7 @@ impl Strip {
                     Align2::RIGHT_CENTER,
                     format_rate(r),
                     mono.clone(),
-                    P.secondary,
+                    theme::dim(),
                 );
             }
         }
@@ -182,7 +182,7 @@ impl Strip {
                 align,
                 text,
                 theme::ui_font(12.0),
-                P.secondary,
+                theme::dim(),
             );
         }
 

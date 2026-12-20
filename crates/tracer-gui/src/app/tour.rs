@@ -1,9 +1,9 @@
 //! First-run guide, Help menu, empty states and "Pick a window" (M7.1 step 5).
 
 use super::keys::SHORTCUTS;
-use super::{App, Phase, bar, number};
+use super::{App, Phase, floating, number};
 use crate::crosshair::{self, Picked};
-use crate::theme::{self, P};
+use crate::theme;
 use eframe::egui::{self, Align2, RichText};
 use std::sync::{Arc, Mutex};
 use tracer_view::lock;
@@ -85,12 +85,12 @@ impl App {
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-            .frame(bar(P.raised, 22, 18))
+            .frame(floating(22, 18))
             .show(ctx, |ui| {
                 ui.set_width(430.0);
                 ui.label(
                     RichText::new(format!("Step {} of {}", step + 1, TOUR.len()))
-                        .color(P.secondary),
+                        .color(theme::dim()),
                 );
                 ui.add_space(4.0);
                 ui.label(RichText::new(title).font(theme::bold_font(18.0)));
@@ -164,7 +164,7 @@ impl App {
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_TOP, [0.0, 70.0])
-                .frame(bar(P.raised, 18, 12))
+                .frame(floating(18, 12))
                 .show(ctx, |ui| {
                     ui.label("Click any window on your screen to watch its program. Esc cancels.");
                 });
@@ -201,7 +201,7 @@ impl App {
                 };
                 ui.label(
                     RichText::new(format!("{} events are recorded. {why}", number(stored as u64)))
-                        .color(P.secondary),
+                        .color(theme::dim()),
                 );
                 ui.add_space(10.0);
                 if ui.button("Show everything").clicked() {
@@ -231,14 +231,14 @@ impl App {
                 );
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("New activity appears here as it happens.").color(P.secondary),
+                    RichText::new("New activity appears here as it happens.").color(theme::dim()),
                 );
             } else if idle && targets.is_empty() {
                 ui.label(RichText::new("Choose a program to watch").font(theme::bold_font(20.0)));
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new("See which files and settings a program touches.")
-                        .color(P.secondary),
+                        .color(theme::dim()),
                 );
                 ui.add_space(14.0);
                 ui.horizontal(|ui| {

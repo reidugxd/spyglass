@@ -1,6 +1,6 @@
 //! Windows of M8: the per-program Internet view, the Alerts list, Settings and About.
 
-use super::{App, bar, number};
+use super::{App, floating, number};
 use crate::theme::{self, P};
 use eframe::egui::{self, Align, Layout, RichText};
 use tracer_engine::alerts::Severity;
@@ -33,10 +33,10 @@ fn mb(bytes: u64) -> String {
 
 pub fn severity_color(s: Severity) -> egui::Color32 {
     match s {
-        Severity::Info => P.secondary,
+        Severity::Info => theme::dim(),
         Severity::Low => P.text,
         Severity::Medium => theme::P.accent,
-        Severity::High => P.fail,
+        Severity::High => theme::alarm(),
     }
 }
 
@@ -47,6 +47,7 @@ impl App {
             Some("internet") => self.internet_open = true,
             Some("alerts") => self.alerts_open = true,
             Some("privacy") => self.privacy_open = true,
+            Some("details") => self.details_open = true,
             Some(other) => self.open_everyday(Some(other)),
             _ => {}
         }
@@ -131,8 +132,8 @@ impl App {
         .order(egui::Order::Tooltip)
         .show(ctx, |ui| {
             for (text, _) in &self.toasts {
-                bar(P.raised, 12, 8).show(ui, |ui| {
-                    ui.label(RichText::new(text).color(P.fail));
+                floating(12, 8).show(ui, |ui| {
+                    ui.label(RichText::new(text).color(theme::alarm()));
                 });
                 ui.add_space(4.0);
             }
@@ -152,18 +153,18 @@ impl App {
         egui::Window::new("Camera, microphone and location")
             .open(&mut open)
             .default_size([600.0, 360.0])
-            .frame(bar(P.raised, 14, 12))
+            .frame(floating(14, 12))
             .show(ctx, |ui| {
                 ui.label(
                     RichText::new("This is Windows' own record of which apps used these devices (read-only; Spyglass never changes it).")
-                        .color(P.secondary),
+                        .color(theme::dim()),
                 );
                 ui.add_space(6.0);
                 if active.is_empty() {
                     ui.label("Nothing is using the camera, microphone or location right now.");
                 } else {
                     for u in &active {
-                        ui.label(RichText::new(u.sentence()).color(P.fail));
+                        ui.label(RichText::new(u.sentence()).color(theme::alarm()));
                     }
                 }
                 ui.add_space(8.0);
@@ -173,9 +174,9 @@ impl App {
                         for r in recent.iter().take(60) {
                             ui.label(r.device.short());
                             ui.label(&r.app);
-                            ui.label(RichText::new(ago(r.start.max(r.stop))).color(P.secondary));
+                            ui.label(RichText::new(ago(r.start.max(r.stop))).color(theme::dim()));
                             if r.in_use() {
-                                ui.label(RichText::new("in use").color(P.fail));
+                                ui.label(RichText::new("in use").color(theme::alarm()));
                             }
                             ui.end_row();
                         }
@@ -196,12 +197,12 @@ impl App {
         egui::Window::new("Internet")
             .open(&mut open)
             .default_size([760.0, 460.0])
-            .frame(bar(P.raised, 14, 12))
+            .frame(floating(14, 12))
             .show(ctx, |ui| {
                 if data.is_empty() {
                     ui.label(
                         RichText::new("No internet activity recorded yet. Start a capture with the Network kind on.")
-                            .color(P.secondary),
+                            .color(theme::dim()),
                     );
                 } else {
                     let names: Vec<&String> = data.iter().map(|(n, _)| n).collect();
@@ -226,7 +227,7 @@ impl App {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(330.0).show(ui, |ui| {
                         egui::Grid::new("internet-grid").striped(false).num_columns(6).spacing([16.0, 4.0]).show(ui, |ui| {
                             for h in ["Where", "Country", "Network owner", "Sent", "Received", "First seen"] {
-                                ui.label(RichText::new(h).color(P.secondary));
+                                ui.label(RichText::new(h).color(theme::dim()));
                             }
                             ui.end_row();
                             for r in hosts {
@@ -238,7 +239,7 @@ impl App {
                                 ui.label(mb(r.bytes_down));
                                 let mut t = String::new();
                                 tracer_view::style::time_of_day_into(&mut t, r.first_seen);
-                                ui.label(RichText::new(t).font(theme::mono_font()).color(P.secondary));
+                                ui.label(RichText::new(t).font(theme::mono_font()).color(theme::dim()));
                                 ui.end_row();
                             }
                         });
@@ -251,7 +252,7 @@ impl App {
                         tracer_geo::ATTRIBUTION,
                         tracer_geo::ATTRIBUTION_URL
                     ))
-                    .color(P.secondary),
+                    .color(theme::dim()),
                 );
             });
         if !open {
@@ -267,11 +268,11 @@ impl App {
         egui::Window::new("Alerts")
             .open(&mut open)
             .default_size([620.0, 420.0])
-            .frame(bar(P.raised, 14, 12))
+            .frame(floating(14, 12))
             .show(ctx, |ui| {
                 ui.label(
                     RichText::new("Unusual is not the same as harmful. Each alert says what happened and why it might matter.")
-                        .color(P.secondary),
+                        .color(theme::dim()),
                 );
                 ui.add_space(6.0);
                 if alerts.is_empty() {
@@ -287,13 +288,13 @@ impl App {
                             );
                             ui.label(RichText::new(&a.title).font(theme::bold_font(14.0)));
                             if let Some(t) = &a.attack {
-                                ui.label(RichText::new(t).color(P.secondary)).on_hover_text("MITRE ATT&CK technique");
+                                ui.label(RichText::new(t).color(theme::dim())).on_hover_text("MITRE ATT&CK technique");
                             }
                         });
                         ui.label(&a.why);
                         ui.horizontal(|ui| {
                             if let Some(p) = &a.evidence {
-                                ui.label(RichText::new(p).font(theme::mono_font()).color(P.secondary));
+                                ui.label(RichText::new(p).font(theme::mono_font()).color(theme::dim()));
                             }
                             if let Some(name) = a.process.as_deref()
                                 && ui
@@ -326,13 +327,13 @@ impl App {
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .frame(bar(P.raised, 16, 14))
+            .frame(floating(16, 14))
             .show(ctx, |ui| {
                 ui.set_max_width(440.0);
                 ui.label(format!("Programs known to have used the internet: {}", number(known as u64)));
                 ui.label(
                     RichText::new("A program not on this list raises a \"first internet connection\" alert. Only program names are stored, in %APPDATA%\\Spyglass\\known-programs.txt.")
-                        .color(P.secondary),
+                        .color(theme::dim()),
                 );
                 if ui.button("Forget them all").clicked() {
                     lock(&self.engine.shared).insights.forget_known();
@@ -352,7 +353,7 @@ impl App {
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .frame(bar(P.raised, 18, 16))
+            .frame(floating(18, 16))
             .show(ctx, |ui| {
                 ui.set_max_width(420.0);
                 ui.label(RichText::new(format!("Spyglass {}", env!("CARGO_PKG_VERSION"))).font(theme::bold_font(18.0)));
@@ -362,7 +363,7 @@ impl App {
                 ui.hyperlink_to(tracer_geo::ATTRIBUTION_URL, tracer_geo::ATTRIBUTION_URL);
                 ui.label(
                     RichText::new("Country and network-owner lookups use the DB-IP Lite databases (CC BY 4.0), bundled with the program. No IP address is ever sent anywhere.")
-                        .color(P.secondary),
+                        .color(theme::dim()),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |_| {});
             });

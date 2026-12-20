@@ -755,3 +755,28 @@ Filter change on 1M stored events (< 50 ms): NOT re-measured (no captured trace 
 - **Network + alerts on, 12 s all-ops run with a registry/file loop (`--alerts`, `--output`):** 81k events/s without `--alerts`: 0 drops, decode 2.09 us/event; 64k events/s with `--alerts`: 0 drops, decode 2.89 us/event (the alert engine adds about 0.8 us/event). One earlier identical run dropped 15,270 of 1.04M (1.5 %) with the queue at its 32 MB cap during an 85k events/s burst; it did not reproduce in the two repeats. **Gate: 0 drops met in 2 of 3 runs at 64-81k events/s; at the queue cap bursts are still dropped and counted (known behavior).**
 - **10-minute false-positive run (`--alerts-only -o proc,image,file,reg,net -d 600`, ambient desktop use, no app update was performed):** 10.6M events (17.7k/s), ETW lost 0, channel drops 70,548 (0.67 %, queue peak at the 32 MB cap during bursts). 17 alerts: 12 first-internet-connection (low, expected on a first run: the CLI does not persist the known list), 1 impact-ransomware-rate (high, chrome.exe), 2 persistence-scheduled-task (System, svchost.exe), 1 credential-firefox-store + 1 credential-read-then-internet (both MsMpEng.exe = Windows Defender scanning).
 - **Tuning from those numbers:** the rate rule now counts DISTINCT files (chrome rewrote one download file thousands of times); Defender, the search indexer and OneDrive are excluded from the credential-store rules; the scheduled-task rule is `low` and ignores `System` (task files are always written by the Task Scheduler service on behalf of the real program, which is not visible); test added for the repeated-file case.
+
+
+## 31. M8 step 3.5 (Glass UI): backdrop spike and final gates (2026-12-21; remote session: none in every run)
+
+Spike (`bench\gui-bench.ps1 -Sections startup,idle,feed -ExtraText "--backdrop <kind>"`, summary `bench/results/2026-12-20/summary-gui.md`, medians of seconds 6-25).
+All three materials apply and DWM reports them back (`DwmGetWindowAttribute`).
+
+| | none | Mica | Acrylic |
+|---|---|---|---|
+| first frame since process (window only) | 371 ms | 364 ms | 380 ms |
+| idle CPU, visible | 0.00 % | 0.00 % | 0.00 % |
+| frame CPU p99 at 10k events/s | 1.79 ms | 1.67 ms | 1.61 ms |
+| frame CPU p99 at 50k events/s | 3.38 ms | 2.91 ms | 3.00 ms |
+| process CPU at 50k events/s | 27.9 % | 24.8 % | 24.8 % |
+
+Within noise: the backdrop costs nothing measurable in OUR process. **GPU/DWM cost was NOT measured** (the frame numbers are CPU time of our
+frame; the compositor's work is in dwm.exe and the GPU, which this script does not read). **Default = Mica**: equal numbers, and Mica is
+tinted by the wallpaper only, while Acrylic blurs whatever windows are behind (more compositor work, and it would show the blurred
+content of other windows through our panels).
+
+Final gates with the shipped default (Auto -> Mica) after the restyle: idle 0.00 % (visible and minimized), frame CPU p99 1.70 ms at 10k and
+2.94 ms at 50k events/s (< 8 ms), first frame 382 ms (window only) / 381 ms (`--synthetic 10000`), working set 70 / 106 / 177 MB.
+A glass-on screenshot check cannot show the real system material (the egui screenshot is the framebuffer only), so the look was judged
+with `--faux-bg` over a dark, a bright and a busy test wallpaper (`docs/screens/glass-*.png`); screen capture of the desktop was NOT used
+(it also captures other people's windows).

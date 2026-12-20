@@ -6,7 +6,7 @@
   %TEMP%\spyglass-bench-gui and are deleted; only the scrubbed summary is written to
   bench\results\<date>\summary-gui.md.
 #>
-param([string[]]$Sections = @('startup','idle','feed'), [int]$Secs = 25, [string]$Exe = "$PSScriptRoot\..\target\release\spyglass-gui.exe")
+param([string[]]$Sections = @('startup','idle','feed'), [int]$Secs = 25, [string]$ExtraText = '', [string]$Tag = '', [string]$Exe = "$PSScriptRoot\..\target\release\spyglass-gui.exe")
 $ErrorActionPreference = 'Stop'
 $Sections = @($Sections | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $Exe = (Resolve-Path $Exe).Path
@@ -16,6 +16,7 @@ $md = Join-Path $out 'summary-gui.md'
 $commit = (git -C "$PSScriptRoot\.." rev-parse --short HEAD)
 function M($s){ Add-Content -Path $md -Value $s -Encoding utf8; Write-Host $s }
 if(-not (Test-Path $md)){ Set-Content $md "# GUI benchmark run $date`n`n- machine: $((Get-CimInstance Win32_Processor).Name), $((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory/1GB -as [int]) GB RAM, $((Get-CimInstance Win32_OperatingSystem).Caption) build $((Get-CimInstance Win32_OperatingSystem).BuildNumber)`n- spyglass-gui: commit $commit, release build, $([math]::Round((Get-Item $Exe).Length/1MB,1)) MB`n- command: ``powershell -ExecutionPolicy Bypass -File bench\gui-bench.ps1``; Windows Defender and other software were running as usual.`n" -Encoding utf8 }
+if($Tag){ Add-Content -Path $md -Value "`n### Variant: $Tag (extra args: $($ExtraText))`n" -Encoding utf8 }
 # A remote-desktop connection changes how the window is presented and costs CPU: record it for EVERY measurement.
 # TeamViewer_Desktop.exe only exists while a TeamViewer session is open; AnyDesk/RDP are checked too.
 function Remote-Session {
@@ -28,7 +29,7 @@ function Med($a){ $s = @($a | Sort-Object); if($s.Count -eq 0){ return $null }; 
 function Run-Gui([string]$name,[string[]]$guiArgs,[int]$secs,[switch]$killAfter){
   $log = Join-Path $scratch "$name.jsonl"; Remove-Item $log -ErrorAction SilentlyContinue
   $script:remote = Remote-Session
-  $p = Start-Process -FilePath $Exe -ArgumentList (@('--bench-log',$log,'--quit-after',"$secs") + $guiArgs) -PassThru
+  $p = Start-Process -FilePath $Exe -ArgumentList (@('--bench-log',$log,'--quit-after',"$secs") + $guiArgs + @($ExtraText -split ' ' | Where-Object { $_ })) -PassThru
   # A minimized window never redraws, so it cannot close itself: those scenarios (no capture) are ended by the script.
   if($killAfter){ Start-Sleep -Seconds $secs; $p.Kill(); $p.WaitForExit() }
   elseif(-not $p.WaitForExit(($secs + 30) * 1000)){ $p.Kill(); throw "$name did not exit" }

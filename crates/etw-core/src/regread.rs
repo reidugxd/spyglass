@@ -3,8 +3,8 @@
 
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_QWORD, RegCloseKey,
-    RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_DWORD, RRF_RT_REG_QWORD,
+    RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
 };
 use windows::core::{PCWSTR, PWSTR};
 
@@ -87,6 +87,27 @@ pub fn qword(hive: Hive, path: &str, name: &str) -> Option<u64> {
             RRF_RT_REG_QWORD,
             None,
             Some(&mut data as *mut u64 as *mut _),
+            Some(&mut size),
+        )
+    };
+    (rc == ERROR_SUCCESS).then_some(data)
+}
+
+/// A REG_DWORD value, `None` when the key or value is missing or of another type.
+pub fn dword(hive: Hive, path: &str, name: &str) -> Option<u32> {
+    let key = open(hive, path)?;
+    let n = wide(name);
+    let mut data = 0u32;
+    let mut size = 4u32;
+    // SAFETY: `data`/`size` describe a 4-byte writable buffer; `n` is NUL-terminated.
+    let rc = unsafe {
+        RegGetValueW(
+            key.0,
+            PCWSTR::null(),
+            PCWSTR(n.as_ptr()),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut data as *mut u32 as *mut _),
             Some(&mut size),
         )
     };

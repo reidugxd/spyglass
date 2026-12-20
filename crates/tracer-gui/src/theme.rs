@@ -1,15 +1,20 @@
 //! The look of the window, as data. Change a value here and no layout code needs to move.
 //!
-//! Direction: "a thermal camera for processes". Everything is quiet (black-navy surfaces, two text
-//! tones, small muted kind glyphs) except the thermal strip, which alone uses the heat ramp. Regions
-//! are separated by surface tone, never by borders, shadows, rounded corners or gradients. Colour
-//! semantics are shared with the terminal UI through [`tracer_view::style::Tint`]: the kind of an
-//! event selects a `Tint`, this module decides what that tint looks like here.
+//! Direction: "a thermal camera for processes", now seen through glass. Everything is quiet
+//! (black-navy surfaces, two text tones, small muted kind glyphs) except the thermal strip, which
+//! alone uses the heat ramp: it is the light behind the glass. Surfaces come in three materials
+//! (see the "glass" section): L0 the system backdrop (Mica/Acrylic, or solid navy when glass is off),
+//! L1 translucent navy panels, L2 floating layers with a soft shadow; each glass edge gets a 1 px
+//! light rim on top and a darker line below. Radii: window 12, panels 10, buttons 8, pills round.
+//! Motion is 150 ms and only in response to input. Colour semantics are shared with the terminal UI
+//! through [`tracer_view::style::Tint`]: the kind of an event selects a `Tint`, this module decides
+//! what that tint looks like here. Text contrast is tested against the worst backdrop (AA).
 
 use crate::fonts;
 use eframe::egui::{
     Color32, Context, CornerRadius, FontFamily, FontId, Stroke, TextStyle, Visuals, epaint::Shadow,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 use tracer_engine::model::{Kind, Op};
 use tracer_view::style::{Severity, Tint, kind_tint};
 
@@ -73,6 +78,141 @@ pub const P: Palette = Palette {
         rgb(0xFFFFFF),
     ],
 };
+
+// ---- glass (M8 step 3.5): materials, radii, motion ---------------------------------------------
+//
+// L0 is the system backdrop (Mica/Acrylic) or, with glass off, the solid `P.base`. L1 panels are a
+// navy tint over it. L2 floating layers (menus, windows, toasts) are more opaque and cast a soft
+// shadow. The table keeps a near-opaque surface behind its rows; translucency sits only around it.
+// Alphas are chosen by the contrast test below against the WORST backdrop (pure white and black).
+
+static GLASS: AtomicBool = AtomicBool::new(false);
+
+/// Glass is only on when the window really is transparent with a system backdrop behind it (or the
+/// in-app faux backdrop is drawn); otherwise every surface below is the solid navy of old.
+pub fn set_glass(on: bool) {
+    GLASS.store(on, Ordering::Relaxed);
+}
+
+pub fn glass() -> bool {
+    GLASS.load(Ordering::Relaxed)
+}
+
+/// Text colours used while glass is on: a little brighter, so they keep AA over any backdrop at
+/// the translucency chosen below. (With glass off the palette values are used unchanged.)
+pub const GLASS_SECONDARY: Color32 = rgb(0xB4BFD4);
+pub const GLASS_FAIL: Color32 = rgb(0xFFA0A3);
+
+/// Secondary text colour for the current material.
+pub fn dim() -> Color32 {
+    if glass() {
+        GLASS_SECONDARY
+    } else {
+        P.secondary
+    }
+}
+
+/// Failure colour for TEXT on the current material (marks and tints keep `P.fail`).
+pub fn alarm() -> Color32 {
+    if glass() { GLASS_FAIL } else { P.fail }
+}
+
+/// Opacity (0-255) of the navy tint of L1 panels, L2 floating layers and the table backing.
+pub const L1_ALPHA: u8 = 214;
+pub const L2_ALPHA: u8 = 230;
+pub const BACKING_ALPHA: u8 = 244;
+/// Opacity of translucent control fills (buttons, text boxes) at rest and under the pointer.
+pub const CONTROL_ALPHA: u8 = 226;
+pub const CONTROL_HOVER_ALPHA: u8 = 238;
+pub const FIELD_ALPHA: u8 = 236;
+
+/// Radii: window content 12, panels 10, buttons 8, chips and segmented controls fully round.
+pub const R_WINDOW: u8 = 12;
+pub const R_PANEL: u8 = 10;
+pub const R_BUTTON: u8 = 8;
+pub const R_PILL: u8 = 255;
+
+/// Transition length for hover and open/close (seconds); 0 when Windows' animations are off.
+pub const MOTION_SECS: f32 = 0.15;
+
+fn tint_of(c: Color32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha)
+}
+
+pub fn l1() -> Color32 {
+    if glass() {
+        tint_of(P.raised, L1_ALPHA)
+    } else {
+        P.raised
+    }
+}
+
+pub fn l2() -> Color32 {
+    if glass() {
+        tint_of(P.raised, L2_ALPHA)
+    } else {
+        P.raised
+    }
+}
+
+/// The surface behind the table rows and the filter/status bars.
+pub fn backing() -> Color32 {
+    if glass() {
+        tint_of(P.base, BACKING_ALPHA)
+    } else {
+        P.base
+    }
+}
+
+/// Maps a palette surface to its glass material (other colours pass through).
+pub fn surface(c: Color32) -> Color32 {
+    if c == P.raised {
+        l1()
+    } else if c == P.base {
+        backing()
+    } else {
+        c
+    }
+}
+
+/// The 1 px light rim of a glass surface (top highlight) and its darker bottom edge.
+pub fn rim() -> Color32 {
+    Color32::from_white_alpha(26)
+}
+
+pub fn edge() -> Color32 {
+    Color32::from_black_alpha(70)
+}
+
+/// Soft shadow of L2 layers.
+pub fn float_shadow() -> Shadow {
+    Shadow {
+        offset: [0, 6],
+        blur: 22,
+        spread: 0,
+        color: Color32::from_black_alpha(110),
+    }
+}
+
+/// Composites `fg` (with alpha) over an opaque `bg`.
+#[cfg(test)]
+pub fn over(fg: Color32, bg: Color32) -> Color32 {
+    let a = f32::from(fg.a()) / 255.0;
+    let mix = |f: u8, b: u8| (f32::from(f) * a + f32::from(b) * (1.0 - a)).round() as u8;
+    // `fg` is premultiplied: undo that before mixing.
+    let un = |c: u8| {
+        if fg.a() == 0 {
+            0
+        } else {
+            (f32::from(c) / a).round().min(255.0) as u8
+        }
+    };
+    Color32::from_rgb(
+        mix(un(fg.r()), bg.r()),
+        mix(un(fg.g()), bg.g()),
+        mix(un(fg.b()), bg.b()),
+    )
+}
 
 /// The thermal scale is logarithmic between these two rates: at or below the floor a cell is the
 /// coldest colour, at or above the ceiling it is white. A floor keeps ordinary background activity
@@ -485,42 +625,7 @@ pub fn mono_font() -> FontId {
 
 pub fn apply(ctx: &Context) {
     fonts::install(ctx);
-    let mut v = Visuals::dark();
-    v.override_text_color = Some(P.text);
-    v.panel_fill = P.base;
-    v.window_fill = P.raised;
-    v.extreme_bg_color = P.base;
-    v.text_edit_bg_color = Some(P.raised);
-    v.faint_bg_color = P.raised;
-    v.window_corner_radius = CornerRadius::ZERO;
-    v.menu_corner_radius = CornerRadius::ZERO;
-    v.window_shadow = Shadow::NONE;
-    v.popup_shadow = Shadow::NONE;
-    v.window_stroke = Stroke::NONE;
-    v.selection.bg_fill = P.selected;
-    v.selection.stroke = Stroke::new(1.0, P.accent);
-    let w = &mut v.widgets;
-    for s in [
-        &mut w.noninteractive,
-        &mut w.inactive,
-        &mut w.hovered,
-        &mut w.active,
-        &mut w.open,
-    ] {
-        s.corner_radius = CornerRadius::ZERO;
-        s.bg_stroke = Stroke::NONE;
-        s.expansion = 0.0;
-        s.fg_stroke.color = P.text;
-    }
-    w.inactive.bg_fill = P.control;
-    w.inactive.weak_bg_fill = P.control;
-    w.hovered.bg_fill = P.control_hover;
-    w.hovered.weak_bg_fill = P.control_hover;
-    w.active.bg_fill = P.control_active;
-    w.active.weak_bg_fill = P.control_active;
-    w.open.bg_fill = P.control_hover;
-    w.open.weak_bg_fill = P.control_hover;
-    ctx.set_visuals(v);
+    apply_visuals(ctx);
     ctx.global_style_mut(|s| {
         s.animation_time = 0.0;
         s.text_styles.insert(TextStyle::Body, ui_font(14.0));
@@ -531,6 +636,60 @@ pub fn apply(ctx: &Context) {
         s.spacing.item_spacing = eframe::egui::vec2(8.0, 4.0);
         s.spacing.button_padding = eframe::egui::vec2(10.0, 3.0);
     });
+    set_motion(ctx, true);
+}
+
+/// Hover and open/close transitions: short, only ever started by input (egui repaints only while one
+/// runs), so an idle window stays at 0 % CPU. Off when Windows' "Show animations" is off.
+pub fn set_motion(ctx: &Context, animations_on: bool) {
+    ctx.global_style_mut(|s| s.animation_time = if animations_on { MOTION_SECS } else { 0.0 });
+}
+
+/// The colours and shapes that depend on whether glass is on; call again when that changes.
+pub fn apply_visuals(ctx: &Context) {
+    let mut v = Visuals::dark();
+    v.override_text_color = Some(P.text);
+    v.panel_fill = backing();
+    v.window_fill = l2();
+    v.extreme_bg_color = P.base;
+    v.text_edit_bg_color = Some(if glass() {
+        tint_of(P.base, FIELD_ALPHA)
+    } else {
+        P.raised
+    });
+    v.faint_bg_color = l1();
+    v.window_corner_radius = CornerRadius::same(R_WINDOW);
+    v.menu_corner_radius = CornerRadius::same(R_PANEL);
+    v.window_shadow = float_shadow();
+    v.popup_shadow = float_shadow();
+    v.window_stroke = Stroke::new(1.0, rim());
+    v.selection.bg_fill = P.selected;
+    // A clear keyboard focus ring.
+    v.selection.stroke = Stroke::new(2.0, P.accent);
+    let w = &mut v.widgets;
+    for s in [
+        &mut w.noninteractive,
+        &mut w.inactive,
+        &mut w.hovered,
+        &mut w.active,
+        &mut w.open,
+    ] {
+        s.corner_radius = CornerRadius::same(R_BUTTON);
+        s.bg_stroke = Stroke::NONE;
+        s.expansion = 0.0;
+        s.fg_stroke.color = P.text;
+    }
+    // Translucent control fills: they glow slightly on hover and press.
+    let ctl = |c: Color32, a: u8| if glass() { tint_of(c, a) } else { c };
+    w.inactive.bg_fill = ctl(P.control, CONTROL_ALPHA);
+    w.inactive.weak_bg_fill = ctl(P.control, CONTROL_ALPHA);
+    w.hovered.bg_fill = ctl(P.control_hover, CONTROL_HOVER_ALPHA);
+    w.hovered.weak_bg_fill = ctl(P.control_hover, CONTROL_HOVER_ALPHA);
+    w.active.bg_fill = P.control_active;
+    w.active.weak_bg_fill = P.control_active;
+    w.open.bg_fill = ctl(P.control_hover, CONTROL_HOVER_ALPHA);
+    w.open.weak_bg_fill = ctl(P.control_hover, CONTROL_HOVER_ALPHA);
+    ctx.set_visuals(v);
 }
 
 #[cfg(test)]
@@ -779,5 +938,69 @@ mod tests {
             icon_tooltip(Kind::Registry, Op::SetValue),
             "Registry · Set value"
         );
+    }
+
+    /// WCAG AA (4.5:1) for every text colour on every glass surface, computed against the WORST
+    /// backdrop: pure white and pure black behind the tint (not just the navy it usually is).
+    #[test]
+    fn glass_text_passes_aa_over_the_worst_backdrop() {
+        let surfaces = [
+            ("L1 panel", tint_of(P.raised, L1_ALPHA)),
+            ("L2 floating", tint_of(P.raised, L2_ALPHA)),
+            ("table backing", tint_of(P.base, BACKING_ALPHA)),
+            ("control", tint_of(P.control, CONTROL_ALPHA)),
+            (
+                "control hover",
+                tint_of(P.control_hover, CONTROL_HOVER_ALPHA),
+            ),
+            ("text field", tint_of(P.base, FIELD_ALPHA)),
+        ];
+        let texts = [
+            ("text", P.text),
+            ("secondary", GLASS_SECONDARY),
+            ("accent", P.accent),
+            ("fail", GLASS_FAIL),
+            ("process", P.process),
+            ("image", P.image),
+            ("file", P.file),
+            ("registry", P.registry),
+            ("network", P.network),
+        ];
+        for (sname, s) in surfaces {
+            for backdrop in [Color32::WHITE, Color32::BLACK] {
+                let under = over(s, backdrop);
+                for (tname, t) in texts {
+                    // Only the pairs the UI draws: every text colour on panels and the table, the
+                    // primary text on controls and fields.
+                    let used =
+                        sname.starts_with('L') || sname == "table backing" || tname == "text";
+                    if !used {
+                        continue;
+                    }
+                    let c = contrast(t, under);
+                    assert!(c >= 4.5, "{tname} on {sname} over {backdrop:?}: {c:.2}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn solid_fallback_is_unchanged_when_glass_is_off() {
+        set_glass(false);
+        assert_eq!(l1(), P.raised);
+        assert_eq!(l2(), P.raised);
+        assert_eq!(backing(), P.base);
+        assert_eq!(surface(P.raised), P.raised);
+    }
+
+    #[test]
+    fn the_radius_hierarchy_is_ordered() {
+        const { assert!(R_WINDOW > R_PANEL && R_PANEL > R_BUTTON) };
+        assert_eq!(R_PILL, 255, "pills are fully rounded");
+    }
+
+    #[test]
+    fn motion_is_short() {
+        const { assert!(MOTION_SECS >= 0.12 && MOTION_SECS <= 0.18) };
     }
 }

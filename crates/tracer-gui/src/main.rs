@@ -6,6 +6,7 @@
 
 mod actions;
 mod app;
+mod backdrop;
 mod bench;
 mod crosshair;
 mod deelevate;
@@ -100,6 +101,15 @@ struct Args {
     /// Screenshots: privacy mode on, hiding the demo's user name ("someone").
     #[arg(long, hide = true)]
     demo_privacy: bool,
+
+    /// Window material: none, mica or acrylic (default: follow the Glass setting and Windows).
+    #[arg(long, hide = true, value_name = "KIND")]
+    backdrop: Option<String>,
+
+    /// Screenshots: draw a test wallpaper (dark, bright, busy) behind translucent panels instead of
+    /// a system backdrop, so the result is deterministic and shows no other window.
+    #[arg(long, hide = true, value_name = "WALLPAPER")]
+    faux_bg: Option<String>,
 
     /// Measurement aid: start minimized.
     #[arg(long, hide = true)]
@@ -259,7 +269,22 @@ fn main() -> eframe::Result {
     let advanced = args.advanced;
     let force_tour = args.tour;
     let demo_menu = args.demo_menu;
+    let glass_kind = match args.backdrop.as_deref().and_then(backdrop::Kind::parse) {
+        Some(k) => k,
+        None if args.faux_bg.is_some() => backdrop::Kind::None,
+        None if backdrop::decide(
+            settings.glass,
+            backdrop::transparency_enabled(),
+            backdrop::battery_saver(),
+        ) =>
+        {
+            backdrop::DEFAULT_KIND
+        }
+        None => backdrop::Kind::None,
+    };
+    let faux = args.faux_bg.clone();
     let viewport = eframe::egui::ViewportBuilder::default()
+        .with_transparent(glass_kind != backdrop::Kind::None)
         .with_title("Spyglass")
         .with_inner_size(size)
         .with_min_inner_size([800.0, 420.0]);
@@ -288,6 +313,7 @@ fn main() -> eframe::Result {
             }
             let mut a = app::App::new(app_engine, minimized, legend, strip_detail);
             a.configure(settings.clone(), settings_path.clone(), force_tour);
+            a.set_glass_plan(glass_kind, faux.as_deref());
             a.open_window(open.as_deref());
             if demo_privacy {
                 tracer_view::privacy::set_identity("someone", "DEMO-PC");

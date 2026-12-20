@@ -2,7 +2,7 @@
 //! "Who is writing to my disk", the "Check an app" wizard with its report card (PNG and JSONL
 //! export), the Tools menu, presentation zoom and privacy mode.
 
-use super::{App, bar, number};
+use super::{App, floating, number};
 use crate::theme::{self, P};
 use eframe::egui::{self, Align, Layout, RichText};
 use std::time::{Duration, Instant};
@@ -119,6 +119,15 @@ impl App {
             {
                 self.set_privacy(on);
             }
+            ui.horizontal(|ui| {
+                use crate::settings::GlassMode;
+                ui.label("Glass");
+                for (m, name) in [(GlassMode::Auto, "Auto"), (GlassMode::On, "On"), (GlassMode::Off, "Off")] {
+                    ui.selectable_value(&mut self.glass_mode, m, name).on_hover_text(
+                        "Auto follows Windows (transparency effects, battery saver). Applies at the next start.",
+                    );
+                }
+            });
             ui.checkbox(&mut self.toasts_on, "Pop-up notices")
                 .on_hover_text("Alerts, first internet use and camera or microphone use. Info-level events never pop up.");
             ui.horizontal(|ui| {
@@ -198,7 +207,7 @@ impl App {
                 .anchor(egui::Align2::LEFT_BOTTOM, [8.0, -34.0])
                 .order(egui::Order::Tooltip)
                 .show(ctx, |ui| {
-                    bar(P.raised, 8, 3).show(ui, |ui| {
+                    floating(8, 3).show(ui, |ui| {
                         ui.label(RichText::new("Privacy mode").color(P.accent))
                             .on_hover_text("Names, account IDs and local addresses are hidden. Ctrl+Shift+P turns it off.");
                     });
@@ -212,11 +221,11 @@ impl App {
         egui::Window::new("Activity")
             .open(&mut open)
             .default_size([640.0, 460.0])
-            .frame(bar(P.raised, 14, 12))
+            .frame(floating(14, 12))
             .show(ctx, |ui| {
                 ui.label(
                     RichText::new("What the watched programs did, newest first. Repeats are counted together.")
-                        .color(P.secondary),
+                        .color(theme::dim()),
                 );
                 ui.add_space(6.0);
                 if items.is_empty() {
@@ -254,11 +263,11 @@ impl App {
         egui::Window::new("Who is writing to my disk")
             .open(&mut open)
             .default_size([560.0, 380.0])
-            .frame(bar(P.raised, 14, 12))
+            .frame(floating(14, 12))
             .show(ctx, |ui| {
                 ui.label(
                     RichText::new("Data written per program since the capture started (from the size of each write).")
-                        .color(P.secondary),
+                        .color(theme::dim()),
                 );
                 ui.add_space(6.0);
                 if rows.is_empty() {
@@ -336,14 +345,14 @@ impl App {
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .frame(bar(P.raised, 18, 16))
+            .frame(floating(18, 16))
             .show(ctx, |ui| {
                 ui.set_width(460.0);
                 ui.label("Find out what an app does: which files it touches, what settings it changes, who it talks to. Spyglass only watches; it gives no safe or unsafe verdict, just what is worth a look.");
                 ui.add_space(10.0);
                 ui.label(RichText::new("1. Choose the app").font(theme::bold_font(14.0)));
                 if targets.is_empty() {
-                    ui.label(RichText::new("No app chosen yet.").color(P.secondary));
+                    ui.label(RichText::new("No app chosen yet.").color(theme::dim()));
                 } else {
                     ui.label(format!("Watching: {}", targets.join(", ")));
                 }
@@ -366,7 +375,7 @@ impl App {
                 ui.add_space(8.0);
                 ui.label(RichText::new("3. Start, then use the app").font(theme::bold_font(14.0)));
                 if let Some(msg) = &self.check.error {
-                    ui.label(RichText::new(format!("Could not start watching: {msg}")).color(P.fail));
+                    ui.label(RichText::new(format!("Could not start watching: {msg}")).color(theme::alarm()));
                 }
                 if self.check.waiting {
                     ui.label("Starting the capture…");
@@ -392,7 +401,7 @@ impl App {
                     if !self.engine.elevated {
                         ui.label(
                             RichText::new("Watching needs administrator rights: Windows will ask once, and this window reopens elevated.")
-                                .color(P.secondary),
+                                .color(theme::dim()),
                         );
                     }
                 }
@@ -434,7 +443,7 @@ impl App {
             .collapsible(false)
             .resizable(false)
             .fixed_size([w, h.min(ctx.content_rect().height() - 40.0)])
-            .frame(bar(P.raised, 18, 16))
+            .frame(floating(18, 16))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     if ui.button("Save as picture…").clicked() {
@@ -577,7 +586,7 @@ impl App {
         );
         ui.label(
             RichText::new("Spyglass watched and recorded. It makes no safe or unsafe judgement.")
-                .color(P.secondary),
+                .color(theme::dim()),
         );
 
         head(ui, "Worth a look");
@@ -586,7 +595,7 @@ impl App {
         }
         for Worth { title, why } in &r.worth {
             ui.label(RichText::new(show(title)).color(P.accent));
-            ui.label(RichText::new(show(why)).color(P.secondary));
+            ui.label(RichText::new(show(why)).color(theme::dim()));
         }
 
         head(ui, "Files");

@@ -322,9 +322,9 @@ fn push_path<G>(cells: &mut [Cell<G>; COLS], path: &str, max: usize) {
 
 fn cell_color(col: usize, r: &RowData) -> Color32 {
     match col {
-        C_TIME | C_PID | C_DIR => P.secondary,
+        C_TIME | C_PID | C_DIR => theme::dim(),
         C_GLYPH => theme::icon_color(r.kind, theme::event_icon(r.kind, r.op).dim),
-        C_RESULT => P.fail,
+        C_RESULT => theme::alarm(),
         C_NAME => theme::name_color(r.severity),
         _ => P.text,
     }
@@ -437,7 +437,7 @@ impl Table {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                 ui.painter().line_segment(
                     [pos2(x, hrect.top() + 4.0), pos2(x, hrect.bottom() - 4.0)],
-                    egui::Stroke::new(1.0, P.secondary),
+                    egui::Stroke::new(1.0, theme::dim()),
                 );
             }
             if resp.dragged() {
@@ -523,7 +523,7 @@ impl Table {
         let (hrect, hresp) =
             ui.allocate_exact_size(vec2(width, theme::ROW_HEIGHT + 6.0), Sense::click());
         hresp.context_menu(|ui| {
-            ui.label(RichText::new("Columns").color(P.secondary));
+            ui.label(RichText::new("Columns").color(theme::dim()));
             let mut t = !self.hide_time;
             if ui.checkbox(&mut t, "Time").changed() {
                 self.hide_time = !t;
@@ -566,7 +566,7 @@ impl Table {
                 egui::Align2::LEFT_CENTER,
                 title,
                 theme::ui_font(12.5),
-                P.secondary,
+                theme::dim(),
             );
         }
         self.resize_handles(ui, hrect, &g, &layout, cw);

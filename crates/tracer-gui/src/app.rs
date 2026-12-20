@@ -9,12 +9,14 @@ use crate::table::Table;
 use crate::{savedialog, theme};
 use eframe::egui::{self, Align, Color32, Layout, Margin, RichText, Sense, TextEdit, pos2, vec2};
 use everyday::Check;
+use glass::Wallpaper;
 use rowmenu::{Act, Dialog};
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 mod everyday;
+mod glass;
 mod keys;
 mod panels;
 mod rowmenu;
@@ -64,6 +66,11 @@ pub struct App {
     zoom: f32,
     zoom_dirty: bool,
     last_alert_toast: u64,
+    glass_kind: crate::backdrop::Kind,
+    glass_done: bool,
+    glass_tries: u32,
+    faux: Option<Wallpaper>,
+    glass_mode: crate::settings::GlassMode,
     last_signer_refresh: std::time::Instant,
     toasts_on: bool,
     feed_open: bool,
@@ -110,14 +117,59 @@ struct Snap {
 
 fn bar(fill: Color32, x: i8, y: i8) -> egui::Frame {
     egui::Frame::new()
-        .fill(fill)
+        .fill(theme::surface(fill))
         .inner_margin(Margin::symmetric(x, y))
+}
+
+/// A floating layer (window, dialog, menu, toast): L2 material, rounded, rimmed, with a soft shadow.
+fn floating(x: i8, y: i8) -> egui::Frame {
+    egui::Frame::new()
+        .fill(theme::l2())
+        .inner_margin(Margin::symmetric(x, y))
+        .corner_radius(egui::CornerRadius::same(theme::R_WINDOW))
+        .stroke(egui::Stroke::new(1.0, theme::rim()))
+        .shadow(theme::float_shadow())
+}
+
+/// The "glossy" cue of a flush glass panel: a 1 px light line on top, a darker one at the bottom.
+fn gloss(ui: &egui::Ui, rect: egui::Rect) {
+    if !theme::glass() {
+        return;
+    }
+    let p = ui.painter();
+    // A faint specular sheen fading out below the top edge, then the rim and the bottom edge.
+    let sheen =
+        egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), rect.height().min(26.0)));
+    let mut mesh = egui::Mesh::default();
+    let (hi, lo) = (Color32::from_white_alpha(14), Color32::from_white_alpha(0));
+    mesh.colored_vertex(sheen.left_top(), hi);
+    mesh.colored_vertex(sheen.right_top(), hi);
+    mesh.colored_vertex(sheen.right_bottom(), lo);
+    mesh.colored_vertex(sheen.left_bottom(), lo);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    p.add(egui::Shape::mesh(mesh));
+    p.hline(
+        rect.x_range(),
+        rect.top() + 0.5,
+        egui::Stroke::new(1.0, theme::rim()),
+    );
+    p.hline(
+        rect.x_range(),
+        rect.bottom() - 0.5,
+        egui::Stroke::new(1.0, theme::edge()),
+    );
 }
 
 /// A toggle that reads as one: raised when off, a control tone when on.
 fn toggle(ui: &mut egui::Ui, on: bool, text: impl Into<egui::WidgetText>) -> bool {
-    let fill = if on { P.control_hover } else { P.raised };
-    ui.add(egui::Button::new(text).fill(fill)).clicked()
+    let fill = if on { P.control_hover } else { theme::l1() };
+    ui.add(
+        egui::Button::new(text)
+            .fill(fill)
+            .corner_radius(egui::CornerRadius::same(theme::R_PILL)),
+    )
+    .clicked()
 }
 
 fn clock(d: Duration) -> String {
@@ -183,6 +235,11 @@ impl App {
             zoom: 1.0,
             zoom_dirty: false,
             last_alert_toast: 0,
+            glass_kind: crate::backdrop::Kind::None,
+            glass_done: true,
+            glass_tries: 0,
+            faux: None,
+            glass_mode: crate::settings::GlassMode::Auto,
             last_signer_refresh: std::time::Instant::now(),
             toasts_on: true,
             feed_open: false,
@@ -234,20 +291,20 @@ impl App {
         let phase = self.engine.phase();
         let timer = self.engine.recording_for().map(clock).unwrap_or_default();
         let (text, color) = match &phase {
-            Phase::Idle => ("Not capturing".to_owned(), P.secondary),
-            Phase::Starting => ("Starting…".to_owned(), P.secondary),
+            Phase::Idle => ("Not capturing".to_owned(), theme::dim()),
+            Phase::Starting => ("Starting…".to_owned(), theme::dim()),
             Phase::WaitingForUac => (
                 "Waiting for administrator approval…".to_owned(),
-                P.secondary,
+                theme::dim(),
             ),
             Phase::Running => (format!("Recording {timer}"), P.text),
             Phase::Failed(e) => (tour::plain_error(e), P.text),
             Phase::DeclinedUac => (
                 "Administrator approval was declined. Capture needs it; the rest still works."
                     .to_owned(),
-                P.secondary,
+                theme::dim(),
             ),
-            Phase::Stopped => ("Stopped".to_owned(), P.secondary),
+            Phase::Stopped => ("Stopped".to_owned(), theme::dim()),
             Phase::Synthetic(_) if self.engine.demo => (format!("Recording {timer}"), P.text),
             Phase::Synthetic(_) => (format!("Synthetic feed {timer}"), P.text),
             Phase::Preloading { done, total } => (
@@ -256,7 +313,7 @@ impl App {
                     number(*done as u64),
                     number(*total as u64)
                 ),
-                P.secondary,
+                theme::dim(),
             ),
         };
         // Added from the right: the text first, so the dot ends up to its left. A long message is
@@ -379,7 +436,7 @@ impl App {
                         }
                     });
                     if ui
-                        .add(egui::Button::new(RichText::new("✕").color(P.secondary)).frame(false))
+                        .add(egui::Button::new(RichText::new("✕").color(theme::dim())).frame(false))
                         .on_hover_text("Remove this target")
                         .clicked()
                     {
@@ -440,13 +497,15 @@ impl App {
                         String::new()
                     };
                     let text = format!("{} in use: {}{more}", first.device.short(), first.app);
-                    let r = ui.add(egui::Button::new(RichText::new(text).color(P.fail)).fill(
-                        if self.privacy_open {
-                            P.control_hover
-                        } else {
-                            P.raised
-                        },
-                    ));
+                    let r = ui.add(
+                        egui::Button::new(RichText::new(text).color(theme::alarm())).fill(
+                            if self.privacy_open {
+                                P.control_hover
+                            } else {
+                                P.raised
+                            },
+                        ),
+                    );
                     if r
                         .on_hover_text("Windows' own record of which app uses the camera, microphone or location. Click for details.")
                         .clicked()
@@ -527,6 +586,7 @@ impl App {
         self.strip.detail |= s.strip_detail;
         self.tour_done = s.tour_done || (path.is_none() && !force_tour);
         self.vt_confirmed = s.virustotal_confirmed;
+        self.glass_mode = s.glass;
         self.zoom = s.zoom.clamp(0.7, 2.0);
         self.zoom_dirty = true;
         self.toasts_on = s.toasts;
@@ -565,6 +625,7 @@ impl App {
 
     fn current_settings(&self) -> crate::settings::Settings {
         crate::settings::Settings {
+            glass: self.glass_mode,
             simple: self.simple,
             hide_time_column: self.table.hide_time,
             hide_pid_column: self.table.hide_pid,
@@ -679,7 +740,7 @@ impl App {
                         .color(if on {
                             theme::kind_color(kind)
                         } else {
-                            P.secondary
+                            theme::dim()
                         });
                     let button = egui::Button::new(glyph)
                         .min_size(vec2(30.0, 24.0))
@@ -705,7 +766,7 @@ impl App {
                         egui::Button::new(
                             RichText::new(theme::Icon::Question.glyph())
                                 .font(theme::icon_font(15.0))
-                                .color(P.secondary),
+                                .color(theme::dim()),
                         )
                         .min_size(vec2(26.0, 24.0))
                         .fill(if self.legend_open {
@@ -769,7 +830,7 @@ impl App {
                     "Failures only"
                 };
                 let label = if on {
-                    RichText::new(format!("{} {name}", theme::FAIL_MARK)).color(P.fail)
+                    RichText::new(format!("{} {name}", theme::FAIL_MARK)).color(theme::alarm())
                 } else {
                     RichText::new(name)
                 };
@@ -878,7 +939,7 @@ impl App {
         });
         ui.add_space(6.0);
         if self.details_text.is_empty() {
-            ui.label(RichText::new("Select an event to see its details.").color(P.secondary));
+            ui.label(RichText::new("Select an event to see its details.").color(theme::dim()));
         } else {
             egui::ScrollArea::both()
                 .auto_shrink([false, false])
@@ -967,7 +1028,7 @@ impl App {
                     return;
                 }
                 seg(ui, &mut |ui| {
-                    ui.label(RichText::new("Some activity was missed").color(P.fail))
+                    ui.label(RichText::new("Some activity was missed").color(theme::alarm()))
                         .on_hover_text(format!(
                             "The computer was too busy to hand over every event: {} dropped, {} lost by Windows. Switch to Advanced for details.",
                             number(live.drops),
@@ -987,7 +1048,7 @@ impl App {
                     seg(ui, &mut |ui| {
                         ui.add_sized(
                             [(w - 20.0).max(20.0), 18.0],
-                            egui::Label::new(RichText::new(notice.clone()).color(P.secondary))
+                            egui::Label::new(RichText::new(notice.clone()).color(theme::dim()))
                                 .truncate(),
                         )
                         .on_hover_text(&notice);
@@ -1034,7 +1095,7 @@ impl App {
                     (stats.store_budget as f64 / 1_048_576.0).round()
                 );
                 ui.menu_button(num(text), |ui| {
-                    ui.label(RichText::new("Event store size").color(P.secondary));
+                    ui.label(RichText::new("Event store size").color(theme::dim()));
                     for preset in STORE_PRESETS_MB {
                         if ui
                             .selectable_label(mb == preset, format!("{preset} MB"))
@@ -1064,7 +1125,7 @@ impl App {
                 });
             }),
             7 if self.engine.demo => seg(ui, &mut |ui| {
-                ui.label(RichText::new("demo data").color(P.secondary));
+                ui.label(RichText::new("demo data").color(theme::dim()));
             }),
             8 => {
                 let Placed::Inline(w) = placed else { return };
@@ -1078,7 +1139,7 @@ impl App {
                     seg(ui, &mut |ui| {
                         ui.add_sized(
                             [(w - 20.0).max(20.0), 18.0],
-                            egui::Label::new(RichText::new(notice.clone()).color(P.secondary))
+                            egui::Label::new(RichText::new(notice.clone()).color(theme::dim()))
                                 .truncate(),
                         )
                         .on_hover_text(&notice);
@@ -1092,10 +1153,11 @@ impl App {
     #[allow(clippy::too_many_lines)]
     fn layout(&mut self, ui: &mut egui::Ui, now: i64) {
         let shared = Arc::clone(&self.engine.shared);
-        egui::Panel::top("targets")
+        let r = egui::Panel::top("targets")
             .frame(bar(P.raised, theme::BAR_PAD_X, theme::BAR_PAD_Y))
             .show_separator_line(false)
             .show(ui, |ui| self.target_bar(ui));
+        gloss(ui, r.response.rect);
         let mut strip_out = Default::default();
         egui::Panel::top("strip")
             .frame(egui::Frame::new().fill(P.raised))
@@ -1105,21 +1167,24 @@ impl App {
                     .strip
                     .show(ui, &shared, now, self.engine.strip_pending_secs())
             });
-        egui::Panel::top("filters")
+        let r = egui::Panel::top("filters")
             .frame(bar(P.base, theme::BAR_PAD_X, theme::BAR_PAD_Y))
             .show_separator_line(false)
             .show(ui, |ui| self.filter_row(ui));
-        egui::Panel::bottom("status")
+        gloss(ui, r.response.rect);
+        let r = egui::Panel::bottom("status")
             .frame(bar(P.base, 0, 2))
             .show_separator_line(false)
             .show(ui, |ui| self.status_bar(ui));
+        gloss(ui, r.response.rect);
         if self.details_open {
-            egui::Panel::right("details")
+            let r = egui::Panel::right("details")
                 .frame(bar(P.raised, 14, 12))
                 .show_separator_line(false)
                 .default_size(400.0)
                 .size_range(260.0..=900.0)
                 .show(ui, |ui| self.details(ui));
+            gloss(ui, r.response.rect);
         }
         if !self.snap.rules.is_empty() {
             egui::Panel::top("chips")
@@ -1184,13 +1249,13 @@ impl App {
             .collapsible(false)
             .resizable(false)
             .default_pos([24.0, 150.0])
-            .frame(bar(P.raised, 16, 12))
+            .frame(floating(16, 12))
             .show(ctx, |ui| {
                 ui.label(
                     RichText::new(
                         "The shape says what happened; the colour says which kind of event it is.",
                     )
-                    .color(P.secondary),
+                    .color(theme::dim()),
                 );
                 ui.add_space(8.0);
                 for (kind, _) in KINDS {
@@ -1214,21 +1279,21 @@ impl App {
                                     );
                                 },
                             );
-                            ui.label(RichText::new(*words).color(P.secondary));
+                            ui.label(RichText::new(*words).color(theme::dim()));
                         });
                     }
                     ui.add_space(6.0);
                 }
                 ui.horizontal(|ui| {
                     ui.add_space(22.0);
-                    row_icon(ui, theme::Icon::Dot.glyph(), P.secondary);
+                    row_icon(ui, theme::Icon::Dot.glyph(), theme::dim());
                     ui.label(RichText::new("Any other operation").font(theme::mono_font()));
                 });
                 ui.horizontal(|ui| {
                     ui.add_space(22.0);
                     ui.add_sized(
                         [22.0, 18.0],
-                        egui::Label::new(RichText::new(theme::FAIL_MARK).color(P.fail)),
+                        egui::Label::new(RichText::new(theme::FAIL_MARK).color(theme::alarm())),
                     );
                     ui.label("A failed operation: its status is in the Result column, in red.");
                 });
@@ -1245,7 +1310,7 @@ impl App {
             .open(&mut open)
             .collapsible(false)
             .default_size([620.0, 460.0])
-            .frame(bar(P.raised, 12, 10))
+            .frame(floating(12, 10))
             .show(ctx, |ui| {
                 ui.add(
                     TextEdit::singleline(&mut self.picker_filter)
@@ -1258,7 +1323,7 @@ impl App {
                     return;
                 };
                 let Some(list) = guard.as_ref() else {
-                    ui.label(RichText::new("Loading…").color(P.secondary));
+                    ui.label(RichText::new("Loading…").color(theme::dim()));
                     return;
                 };
                 let rows: Vec<_> = list
@@ -1293,8 +1358,8 @@ impl App {
                             let mut x = rect.left() + 4.0;
                             for (text, color, w) in [
                                 (p.name.as_str(), P.text, 190.0),
-                                (&*p.pid.to_string(), P.secondary, 60.0),
-                                (p.path.as_deref().unwrap_or(""), P.secondary, f32::MAX),
+                                (&*p.pid.to_string(), theme::dim(), 60.0),
+                                (p.path.as_deref().unwrap_or(""), theme::dim(), f32::MAX),
                             ] {
                                 let clip = egui::Rect::from_min_max(
                                     pos2(x, rect.top()),
@@ -1334,13 +1399,19 @@ impl App {
 
 impl eframe::App for App {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        P.base.to_normalized_gamma_f32()
+        if theme::glass() && self.faux.is_none() {
+            // The system backdrop shows through; every glass surface paints its own tint.
+            [0.0, 0.0, 0.0, 0.0]
+        } else {
+            P.base.to_normalized_gamma_f32()
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // egui may run several passes per frame (a layout that changed asks for another one): the
         // frame is counted, timed and spaced on its first pass only.
         let first_pass = ui.ctx().current_pass_index() == 0;
+        self.glass_tick(ui);
         if first_pass {
             self.engine.repaint.frame_started();
         }
