@@ -154,6 +154,41 @@ pub fn row<S>(
     });
 }
 
+/// Size an invisible sizing pass of `add` takes.
+fn measure_size(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) -> egui::Vec2 {
+    let rect = ui.max_rect();
+    let mut inner = ui.new_child(
+        UiBuilder::new()
+            .max_rect(egui::Rect::from_min_size(
+                rect.min,
+                egui::vec2(10_000.0, rect.height().max(32.0)),
+            ))
+            .layout(Layout::left_to_right(Align::Center))
+            .sizing_pass()
+            .invisible(),
+    );
+    add(&mut inner);
+    inner.min_rect().size()
+}
+
+/// A left-to-right row of widgets, centered in the available width. The row is measured first (an
+/// invisible pass of the same closure) and then placed at the exact offset, so the result does not
+/// depend on guessed widths. Returns the rectangle the row occupies.
+pub fn centered_row(ui: &mut egui::Ui, mut add: impl FnMut(&mut egui::Ui)) -> egui::Rect {
+    let size = measure_size(ui, &mut add);
+    let avail = ui.available_rect_before_wrap();
+    let left = avail.center().x - size.x / 2.0;
+    let rect = egui::Rect::from_min_size(egui::pos2(left.max(avail.left()), avail.top()), size);
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::left_to_right(Align::Center)),
+        |ui| add(ui),
+    );
+    ui.advance_cursor_after_rect(rect);
+    rect
+}
+
 /// Width an invisible sizing pass of `add` takes.
 fn measure(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) -> f32 {
     let rect = ui.max_rect();
@@ -169,6 +204,45 @@ fn measure(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) -> f32 {
     );
     add(&mut inner);
     inner.min_rect().width()
+}
+
+#[cfg(test)]
+mod centered_tests {
+    use super::*;
+    use egui_kittest::Harness;
+
+    /// The row's centre is the panel's centre within 1 px, at several widths and display scales.
+    #[test]
+    fn a_centered_row_is_centered_at_every_width_and_scale() {
+        for ppp in [1.0f32, 1.25, 1.5, 2.0] {
+            for width in [640.0f32, 801.0, 1000.0, 1333.0, 1920.0] {
+                let rect = std::cell::Cell::new(egui::Rect::NOTHING);
+                let panel = std::cell::Cell::new(egui::Rect::NOTHING);
+                let mut h = Harness::builder()
+                    .with_size(egui::vec2(width, 300.0))
+                    .with_pixels_per_point(ppp)
+                    .build_ui(|ui| {
+                        panel.set(ui.available_rect_before_wrap());
+                        ui.vertical_centered(|ui| {
+                            let r = centered_row(ui, |ui| {
+                                let _ = ui.button("Pick a window");
+                                let _ = ui.button("Choose from list");
+                                let _ = ui.button("Type a name");
+                            });
+                            rect.set(r);
+                        });
+                    });
+                h.run();
+                let (r, p) = (rect.get(), panel.get());
+                assert!(
+                    (r.center().x - p.center().x).abs() <= 1.0,
+                    "width {width} scale {ppp}: row centre {} panel centre {}",
+                    r.center().x,
+                    p.center().x
+                );
+            }
+        }
+    }
 }
 
 #[cfg(test)]

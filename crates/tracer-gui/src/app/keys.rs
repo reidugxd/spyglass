@@ -42,7 +42,16 @@ impl App {
         }
     }
 
+    /// Pause only means something while events arrive (a capture, or the demo/synthetic feed); a
+    /// view that is already paused can always be resumed.
+    pub(super) fn pause_allowed(&self) -> bool {
+        self.snap.capturing || self.snap.synthetic || lock(&self.engine.shared).is_paused()
+    }
+
     pub(super) fn toggle_pause(&self) {
+        if !self.pause_allowed() {
+            return;
+        }
         let mut g = lock(&self.engine.shared);
         g.toggle_pause();
         self.engine.repaint.set_paused(g.is_paused());

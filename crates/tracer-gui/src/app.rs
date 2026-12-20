@@ -173,6 +173,31 @@ fn toggle(ui: &mut egui::Ui, on: bool, text: impl Into<egui::WidgetText>) -> boo
     .clicked()
 }
 
+/// "Camera: Zoom · Microphone: Zoom, now": who uses what, live (a start seen this session with no
+/// stop after it). Never red: red is for failures only.
+pub(crate) fn device_use_text(active: &[tracer_engine::consent::ConsentUse]) -> String {
+    use tracer_engine::consent::Device;
+    let mut groups: Vec<String> = Vec::new();
+    for d in Device::ALL {
+        let apps: Vec<&str> = active
+            .iter()
+            .filter(|u| u.device == d)
+            .map(|u| u.app.as_str())
+            .collect();
+        if apps.is_empty() {
+            continue;
+        }
+        let shown = apps.iter().take(2).copied().collect::<Vec<_>>().join(", ");
+        let more = apps.len().saturating_sub(2);
+        groups.push(if more > 0 {
+            format!("{}: {shown} +{more}", d.short())
+        } else {
+            format!("{}: {shown}", d.short())
+        });
+    }
+    format!("{}, now", groups.join(" · "))
+}
+
 fn clock(d: Duration) -> String {
     let s = d.as_secs();
     if s >= 3600 {
@@ -458,9 +483,14 @@ impl App {
             }
             4 => {
                 let paused = lock(&self.engine.shared).is_paused();
+                let can = self.pause_allowed();
                 if ui
-                    .button(if paused { "Resume" } else { "Pause" })
+                    .add_enabled(
+                        can,
+                        egui::Button::new(if paused { "Resume" } else { "Pause" }),
+                    )
                     .on_hover_text("Space")
+                    .on_disabled_hover_text("Nothing is being recorded; start a capture first")
                     .clicked()
                 {
                     let mut g = lock(&self.engine.shared);
@@ -492,24 +522,36 @@ impl App {
             10 => self.tools_menu(ui),
             9 => {
                 let act = lock(&self.engine.shared).insights.consent_active();
-                if let Some(first) = act.first() {
-                    let more = if act.len() > 1 {
-                        format!(" +{}", act.len() - 1)
-                    } else {
-                        String::new()
+                if !act.is_empty() {
+                    let text = device_use_text(&act);
+                    let icon = match act[0].device {
+                        tracer_engine::consent::Device::Camera => theme::Icon::Camera,
+                        tracer_engine::consent::Device::Microphone => theme::Icon::Microphone,
+                        tracer_engine::consent::Device::Location => theme::Icon::MapPin,
                     };
-                    let text = format!("{} in use: {}{more}", first.device.short(), first.app);
+                    let label = egui::text::LayoutJob::default();
+                    let mut job = label;
+                    job.append(
+                        &icon.glyph().to_string(),
+                        0.0,
+                        egui::TextFormat::simple(theme::icon_font(14.0), P.accent),
+                    );
+                    job.append(
+                        &format!("  {text}"),
+                        0.0,
+                        egui::TextFormat::simple(theme::ui_font(14.0), P.accent),
+                    );
                     let r = ui.add(
-                        egui::Button::new(RichText::new(text).color(theme::alarm())).fill(
-                            if self.privacy_open {
+                        egui::Button::new(job)
+                            .fill(if self.privacy_open {
                                 P.control_hover
                             } else {
-                                P.raised
-                            },
-                        ),
+                                theme::l1()
+                            })
+                            .corner_radius(egui::CornerRadius::same(theme::R_PILL)),
                     );
                     if r
-                        .on_hover_text("Windows' own record of which app uses the camera, microphone or location. Click for details.")
+                        .on_hover_text("Windows' own record of which app is using the camera, microphone or location right now. Click for details.")
                         .clicked()
                     {
                         self.privacy_open = !self.privacy_open;
@@ -869,8 +911,9 @@ impl App {
             }
             8 => {
                 if ui
-                    .button("Clear")
+                    .add_enabled(self.stats_snap.0.stored > 0, egui::Button::new("Clear"))
                     .on_hover_text("Clear the display (Ctrl+X)")
+                    .on_disabled_hover_text("Nothing to clear")
                     .clicked()
                 {
                     self.clear_display();
@@ -878,20 +921,24 @@ impl App {
                 }
             }
             9 => {
-                ui.menu_button("Export…", |ui| {
-                    for (filtered, text) in
-                        [(true, "The filtered view"), (false, "Everything stored")]
-                    {
-                        if ui.button(text).clicked() {
-                            let engine = Arc::clone(&self.engine);
-                            std::thread::spawn(move || {
-                                if let Some(path) = savedialog::save_jsonl("spyglass-trace.jsonl") {
-                                    engine.export(filtered, path);
-                                }
-                            });
-                            ui.close();
+                ui.add_enabled_ui(self.stats_snap.0.stored > 0, |ui| {
+                    ui.menu_button("Export…", |ui| {
+                        for (filtered, text) in
+                            [(true, "The filtered view"), (false, "Everything stored")]
+                        {
+                            if ui.button(text).clicked() {
+                                let engine = Arc::clone(&self.engine);
+                                std::thread::spawn(move || {
+                                    if let Some(path) =
+                                        savedialog::save_jsonl("spyglass-trace.jsonl")
+                                    {
+                                        engine.export(filtered, path);
+                                    }
+                                });
+                                ui.close();
+                            }
                         }
-                    }
+                    });
                 });
             }
             11 => {
@@ -1702,5 +1749,58 @@ mod picker_tests {
         let t = h.state().engine.targets.lock().unwrap().clone();
         assert_eq!(t, ["notepad.exe"], "targets: {t:?}");
         assert!(!h.state().adding_target);
+    }
+
+    /// Pause does nothing while no events arrive, so it must read as disabled; Space must not
+    /// toggle it either.
+    #[test]
+    fn pause_is_disabled_while_not_capturing() {
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1000.0, 600.0))
+            .build_ui_state(
+                |ui, app: &mut App| {
+                    theme::apply(ui.ctx());
+                    app.layout(ui, now_filetime());
+                },
+                app(),
+            );
+        h.run();
+        h.get_by_label("Pause").click();
+        h.run();
+        assert!(!lock(&h.state().engine.shared).is_paused(), "a disabled button must not act");
+        assert!(!h.state().pause_allowed());
+        h.state().toggle_pause();
+        assert!(
+            !lock(&h.state().engine.shared).is_paused(),
+            "Space must not pause"
+        );
+    }
+
+    #[test]
+    fn the_camera_indicator_text_is_plain_and_lists_who_and_what() {
+        use tracer_engine::consent::{ConsentUse, Device};
+        let u = |d, app: &str| ConsentUse {
+            device: d,
+            subkey: app.into(),
+            app: app.into(),
+            started: true,
+            ts: 0,
+        };
+        assert_eq!(
+            device_use_text(&[u(Device::Camera, "Zoom.exe")]),
+            "Camera: Zoom.exe, now"
+        );
+        assert_eq!(
+            device_use_text(&[u(Device::Camera, "A"), u(Device::Microphone, "A")]),
+            "Camera: A · Microphone: A, now"
+        );
+        assert_eq!(
+            device_use_text(&[
+                u(Device::Camera, "A"),
+                u(Device::Camera, "B"),
+                u(Device::Camera, "C")
+            ]),
+            "Camera: A, B +1, now"
+        );
     }
 }

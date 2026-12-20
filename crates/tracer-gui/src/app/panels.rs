@@ -166,7 +166,7 @@ impl App {
                     ui.label("Nothing is using the camera, microphone or location right now.");
                 } else {
                     for u in &active {
-                        ui.label(RichText::new(u.sentence()).color(theme::alarm()));
+                        ui.label(RichText::new(u.sentence()).color(P.accent));
                     }
                 }
                 ui.add_space(8.0);
@@ -177,8 +177,9 @@ impl App {
                             ui.label(r.device.short());
                             ui.label(&r.app);
                             ui.label(RichText::new(ago(r.start.max(r.stop))).color(theme::dim()));
-                            if r.in_use() {
-                                ui.label(RichText::new("in use").color(theme::alarm()));
+                            if r.no_stop_recorded() {
+                                ui.label(RichText::new("no stop time recorded").color(theme::dim()))
+                                    .on_hover_text("Windows saved a start but no stop (the app may have crashed or been closed abruptly). This does not mean it is in use now.");
                             }
                             ui.end_row();
                         }

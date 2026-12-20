@@ -147,8 +147,10 @@ pub struct Recent {
 }
 
 impl Recent {
-    /// Windows leaves Stop at 0 (or older than Start) while the app still uses the device.
-    pub fn in_use(&self) -> bool {
+    /// Windows recorded a Start and no later Stop. That is NOT "in use now": apps that crashed or
+    /// were killed leave exactly this behind, and Windows never cleans it up. Only a live
+    /// `LastUsedTimeStart` write seen during this session counts as in use.
+    pub fn no_stop_recorded(&self) -> bool {
         self.start > 0 && self.start > self.stop
     }
 }
@@ -211,21 +213,8 @@ pub struct ConsentTracker {
 }
 
 impl ConsentTracker {
+    /// The start-up history is "recent use" only; it never makes anything "in use".
     pub fn set_history(&mut self, recent: Vec<Recent>) {
-        for r in &recent {
-            if r.in_use() {
-                self.active.insert(
-                    (r.device, r.subkey.to_ascii_lowercase()),
-                    ConsentUse {
-                        device: r.device,
-                        subkey: r.subkey.clone(),
-                        app: r.app.clone(),
-                        started: true,
-                        ts: r.start as i64,
-                    },
-                );
-            }
-        }
         self.recent = recent;
     }
 
@@ -365,7 +354,7 @@ mod tests {
     }
 
     #[test]
-    fn history_is_built_from_lookups_and_marks_apps_in_use() {
+    fn history_is_built_from_lookups_and_flags_entries_without_a_stop() {
         let subs = |p: &str| -> Vec<String> {
             if p.ends_with("\\webcam") {
                 vec!["NonPackaged".into(), "Pkg.Cam_x".into()]
@@ -387,11 +376,64 @@ mod tests {
         let h = history_with(subs, q);
         assert_eq!(h.len(), 2);
         assert_eq!(h[0].app, "Zoom.exe");
-        assert!(h[0].in_use());
-        assert!(!h[1].in_use());
+        assert!(h[0].no_stop_recorded());
+        assert!(!h[1].no_stop_recorded());
         let mut t = ConsentTracker::default();
         t.set_history(h);
-        assert_eq!(t.active().len(), 1);
+        assert!(t.active().is_empty(), "history alone is never \"in use\"");
         assert_eq!(t.recent().len(), 2);
+    }
+
+    fn history_with_stale_entries(n: u64) -> Vec<Recent> {
+        (0..n)
+            .map(|i| Recent {
+                device: Device::Camera,
+                app: format!("App{i}.exe"),
+                subkey: format!("C:#x#App{i}.exe"),
+                start: 1_000 + i,
+                stop: 0,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn no_live_use_means_nothing_is_in_use_even_with_many_stale_history_entries() {
+        let mut t = ConsentTracker::default();
+        t.set_history(history_with_stale_entries(15));
+        assert!(t.active().is_empty());
+        assert_eq!(t.recent().len(), 15);
+    }
+
+    #[test]
+    fn one_live_start_is_in_use_and_stale_entries_stay_out() {
+        let mut t = ConsentTracker::default();
+        t.set_history(history_with_stale_entries(15));
+        let p = format!("{ROOT}\\webcam\\NonPackaged\\C:#Apps#Zoom.exe");
+        t.observe(&set(&p, "LastUsedTimeStart", None));
+        let a = t.active();
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].app, "Zoom.exe");
+    }
+
+    #[test]
+    fn a_stale_entry_is_flagged_but_never_live() {
+        let r = &history_with_stale_entries(1)[0];
+        assert!(r.no_stop_recorded());
+        let done = Recent {
+            stop: 5_000,
+            ..r.clone()
+        };
+        assert!(!done.no_stop_recorded());
+    }
+
+    #[test]
+    fn start_then_stop_ends_the_use_and_a_restart_begins_it_again() {
+        let mut t = ConsentTracker::default();
+        let p = format!("{ROOT}\\webcam\\NonPackaged\\C:#Apps#Zoom.exe");
+        t.observe(&set(&p, "LastUsedTimeStart", None));
+        t.observe(&set(&p, "LastUsedTimeStop", None));
+        assert!(t.active().is_empty());
+        t.observe(&set(&p, "LastUsedTimeStart", None));
+        assert_eq!(t.active().len(), 1);
     }
 }

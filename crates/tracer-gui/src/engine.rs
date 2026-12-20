@@ -953,6 +953,22 @@ fn demo_network_events(t_end: i64) -> Vec<tracer_engine::model::Event> {
             });
         }
     }
+    // A made-up LIVE microphone use: a start written during the session.
+    {
+        let mut detail = Map::new();
+        detail.insert("value".into(), json!("LastUsedTimeStart"));
+        out.push(Event {
+            ts: t_end - 3 * TICKS_PER_SEC,
+            pid: 900,
+            tid: 0,
+            process: Some("svchost.exe".into()),
+            kind: Kind::Registry,
+            op: Op::SetValue,
+            path: Some("HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone\\NonPackaged\\C:#Apps#VoiceChat.exe".into()),
+            detail,
+            unresolved: false,
+        });
+    }
     // Two made-up rule hits for the Alerts view.
     for (k, (proc_name, path, value)) in [
         (

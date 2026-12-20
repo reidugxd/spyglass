@@ -241,8 +241,7 @@ impl App {
                         .color(theme::dim()),
                 );
                 ui.add_space(14.0);
-                ui.horizontal(|ui| {
-                    ui.add_space((ui.available_width() / 2.0 - 230.0).max(0.0));
+                crate::responsive::centered_row(ui, |ui| {
                     if ui.button("Pick a window").clicked() {
                         self.start_pick();
                     }
