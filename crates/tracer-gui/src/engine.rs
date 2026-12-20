@@ -684,6 +684,7 @@ impl Engine {
                         lock(&me.shared).push_batch(std::mem::take(&mut batch));
                     }
                 }
+                batch.extend(demo_network_events(t_end));
                 lock(&me.shared).push_batch(batch);
                 me.set_recording(true);
                 me.set_phase(Phase::Synthetic(0));
@@ -870,4 +871,76 @@ mod tests {
         assert!(a > 133_000_000_000_000_000, "{a}");
         assert!(now_filetime() >= a);
     }
+}
+
+/// A few made-up connections for the demo (the Internet and Alerts views have something to show).
+/// Fake names and documentation-range addresses only.
+fn demo_network_events(t_end: i64) -> Vec<tracer_engine::model::Event> {
+    use serde_json::{Map, json};
+    use tracer_engine::model::{Event, Kind, Op};
+    let hosts = [
+        (
+            "Discord.exe",
+            "gateway.example.com",
+            "203.0.113.10",
+            "US",
+            "Example Cloud",
+            40_000u64,
+            900_000u64,
+        ),
+        (
+            "Discord.exe",
+            "cdn.example.net",
+            "203.0.113.22",
+            "DE",
+            "Example CDN",
+            12_000,
+            4_800_000,
+        ),
+        (
+            "Discord.exe",
+            "media.example.org",
+            "198.51.100.7",
+            "RO",
+            "Example Telecom",
+            3_000,
+            250_000,
+        ),
+        (
+            "Updater.exe",
+            "updates.example.com",
+            "198.51.100.40",
+            "NL",
+            "Example Hosting",
+            2_000,
+            31_000_000,
+        ),
+    ];
+    let mut out = Vec::new();
+    for (k, (proc_name, domain, ip, country, org, up, down)) in hosts.into_iter().enumerate() {
+        let ts = t_end - (50 - 9 * k as i64) * TICKS_PER_SEC;
+        for (op, bytes) in [(Op::Connect, 0), (Op::Send, up), (Op::Recv, down)] {
+            let mut detail = Map::new();
+            detail.insert("remote_ip".into(), json!(ip));
+            detail.insert("remote_port".into(), json!(443));
+            detail.insert("domain".into(), json!(domain));
+            detail.insert("country".into(), json!(country));
+            detail.insert("org".into(), json!(org));
+            if bytes > 0 {
+                detail.insert("bytes".into(), json!(bytes));
+            }
+            out.push(Event {
+                ts: ts + 1_000_000,
+                pid: 4000 + k as u32,
+                tid: 0,
+                process: Some(proc_name.to_owned()),
+                kind: Kind::Network,
+                op,
+                path: Some(format!("{domain}:443")),
+                detail,
+                unresolved: false,
+            });
+        }
+    }
+    out
 }

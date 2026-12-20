@@ -26,6 +26,15 @@ pub fn severity_color(s: Severity) -> egui::Color32 {
 }
 
 impl App {
+    /// `--open internet|alerts` (screenshots).
+    pub fn open_window(&mut self, which: Option<&str>) {
+        match which {
+            Some("internet") => self.internet_open = true,
+            Some("alerts") => self.alerts_open = true,
+            _ => {}
+        }
+    }
+
     /// Called every frame: remembers newly seen internet users on disk and draws the open windows.
     pub(super) fn panels(&mut self, ctx: &egui::Context) {
         let gen_now = lock(&self.engine.shared).insights.alert_generation();

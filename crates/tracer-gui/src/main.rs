@@ -93,6 +93,10 @@ struct Args {
     #[arg(long, hide = true)]
     legend: bool,
 
+    /// Open a side window at start (screenshots): internet or alerts.
+    #[arg(long, hide = true, value_name = "WINDOW")]
+    open: Option<String>,
+
     /// Measurement aid: start minimized.
     #[arg(long, hide = true)]
     minimized: bool,
@@ -236,6 +240,7 @@ fn main() -> eframe::Result {
 
     let minimized = args.minimized;
     let legend = args.legend;
+    let open = args.open.clone();
     let strip_detail = args.strip_detail;
     let quit_after = args.quit_after.map(Duration::from_secs);
     let size = args
@@ -278,6 +283,7 @@ fn main() -> eframe::Result {
             }
             let mut a = app::App::new(app_engine, minimized, legend, strip_detail);
             a.configure(settings.clone(), settings_path.clone(), force_tour);
+            a.open_window(open.as_deref());
             if advanced {
                 a.set_simple(false);
             }

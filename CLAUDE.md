@@ -493,7 +493,7 @@ Step 1 facts: providers Kernel-Network + DNS-Client in `etw-core/provider.rs` (E
 **TODO (not started):**
 - [ ] OWNER manual checks (cannot be done by the agent): the Internet and Alerts views on screen; a real URL launch and Explorer launch from the elevated window; the process picker during a capture and in a non-elevated window.
 - [ ] DECIDE in step 5, with numbers: does the DB-IP MMDB (~9.5 MB) stay embedded in the binary, or ship as a separate lazily-loaded file?
-- [ ] STEP 1 leftovers: network-event Simple-mode plain sentence polish; strip counting network is automatic (verify visually); a screenshot of the Internet view; commit-time `/code-review` is part of step 5.
+- [x] STEP 1 leftovers DONE: Simple-mode network sentences already plain ("Connected to the internet", "Sent data"); strip counts network events automatically (heat records every event); Internet view screenshot `docs/screens/m8-internet.png` (`spyglass-gui --demo --open internet --screenshot FILE`; demo now carries made-up network events). `/code-review` is part of step 5.
 - [ ] STEP 2 camera/microphone/location watcher (ConsentStore, read-only history, toolbar indicator, toast; synthetic tests only).
 - [ ] STEP 3 behavior alerts (rules as TOML, persistence/credential/masquerade/defense-evasion/ransomware/process-chain/ETW self-protection, signer-adjusted severity, allowlist, the two network-aware rules).
 - [ ] STEP 4 everyday features: 4.1 Check-an-app wizard + report (PNG portrait/landscape + JSONL), 4.2 privacy mode (Ctrl+Shift+P), 4.3 activity feed, 4.4 who is writing to my disk (data already in `Insights::written`), 4.5 presentation zoom, 4.6 toasts.
