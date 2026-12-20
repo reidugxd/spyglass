@@ -3,6 +3,7 @@
 //! rules raise. Updated once per event with a few hash lookups; read by the front ends as small
 //! snapshots.
 
+use crate::digest::{Digest, Feed, FeedItem, Report};
 use std::collections::HashMap;
 use tracer_engine::alerts::{Alert, AlertEngine};
 use tracer_engine::consent::{ConsentTracker, ConsentUse, Recent};
@@ -40,6 +41,8 @@ pub struct Insights {
     /// Starts and stops seen live since the last [`Insights::take_consent_events`] (for toasts).
     consent_pending: Vec<ConsentUse>,
     consent_gen: u64,
+    feed: Feed,
+    digest: Digest,
 }
 
 impl Insights {
@@ -51,10 +54,15 @@ impl Insights {
     }
 
     pub fn observe(&mut self, e: &Event) {
+        self.feed.observe(e);
+        self.digest.observe(e);
         match (e.kind, e.op) {
             (Kind::Network, _) => self.observe_net(e),
             (Kind::Registry, Op::SetValue) => {
                 if let Some(u) = self.consent.observe(e) {
+                    if u.started {
+                        self.digest.note_device_use(&u.sentence());
+                    }
                     self.consent_pending.push(u);
                     self.consent_gen += 1;
                 }
@@ -86,6 +94,32 @@ impl Insights {
             }
             self.alert_gen += 1;
         }
+    }
+
+    /// The activity feed, newest first (plain data: the front end words it).
+    pub fn feed(&self) -> Vec<FeedItem> {
+        self.feed.items()
+    }
+
+    /// "Check an app": start counting what happens from `ts` on (resets the previous report).
+    pub fn digest_start(&mut self, ts: i64) {
+        self.digest.start(ts);
+    }
+
+    pub fn digest_stop(&mut self) {
+        self.digest.stop();
+    }
+
+    pub fn digest_active(&self) -> bool {
+        self.digest.is_active()
+    }
+
+    pub fn digest_started(&self) -> i64 {
+        self.digest.started()
+    }
+
+    pub fn report(&self) -> Report {
+        self.digest.report(&self.alerts)
     }
 
     /// Our recording session was stopped by someone else: a high alert.
@@ -241,6 +275,7 @@ impl Insights {
 
     pub fn clear(&mut self) {
         self.alerts.clear();
+        self.feed.clear();
         self.net.clear();
         self.written.clear();
         self.alert_gen += 1;

@@ -4,10 +4,12 @@
 #![forbid(unsafe_code)]
 
 pub mod aggregate;
+pub mod digest;
 pub mod filter;
 pub mod heat;
 pub mod insights;
 pub mod packed;
+pub mod privacy;
 pub mod rules;
 pub mod sink;
 pub mod state;

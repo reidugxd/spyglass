@@ -51,7 +51,7 @@ impl Shot {
 }
 
 /// A minimal PNG writer (RGB, stored deflate blocks): enough for screenshots, no dependency.
-fn png(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
+pub fn png(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
     let mut raw = Vec::with_capacity((w as usize * 3 + 1) * h as usize);
     for row in rgb.chunks(w as usize * 3) {
         raw.push(0);

@@ -97,6 +97,10 @@ struct Args {
     #[arg(long, hide = true, value_name = "WINDOW")]
     open: Option<String>,
 
+    /// Screenshots: privacy mode on, hiding the demo's user name ("someone").
+    #[arg(long, hide = true)]
+    demo_privacy: bool,
+
     /// Measurement aid: start minimized.
     #[arg(long, hide = true)]
     minimized: bool,
@@ -241,6 +245,7 @@ fn main() -> eframe::Result {
     let minimized = args.minimized;
     let legend = args.legend;
     let open = args.open.clone();
+    let demo_privacy = args.demo_privacy;
     let strip_detail = args.strip_detail;
     let quit_after = args.quit_after.map(Duration::from_secs);
     let size = args
@@ -284,6 +289,10 @@ fn main() -> eframe::Result {
             let mut a = app::App::new(app_engine, minimized, legend, strip_detail);
             a.configure(settings.clone(), settings_path.clone(), force_tour);
             a.open_window(open.as_deref());
+            if demo_privacy {
+                tracer_view::privacy::set_identity("someone", "DEMO-PC");
+                a.set_privacy(true);
+            }
             if advanced {
                 a.set_simple(false);
             }

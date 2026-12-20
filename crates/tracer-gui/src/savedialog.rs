@@ -12,10 +12,20 @@ use windows::core::{PCWSTR, PWSTR};
 
 /// Asks the user where to save a JSONL file; `None` if they cancel. Blocks (run it off the UI thread).
 pub fn save_jsonl(default_name: &str) -> Option<PathBuf> {
-    let filter: Vec<u16> = "JSON Lines (*.jsonl)\0*.jsonl\0All files (*.*)\0*.*\0\0"
-        .encode_utf16()
-        .collect();
-    let ext: Vec<u16> = "jsonl\0".encode_utf16().collect();
+    save_as(default_name, "JSON Lines", "jsonl")
+}
+
+/// The same for a picture.
+pub fn save_png(default_name: &str) -> Option<PathBuf> {
+    save_as(default_name, "PNG picture", "png")
+}
+
+fn save_as(default_name: &str, desc: &str, extension: &str) -> Option<PathBuf> {
+    let filter: Vec<u16> =
+        format!("{desc} (*.{extension})\0*.{extension}\0All files (*.*)\0*.*\0\0")
+            .encode_utf16()
+            .collect();
+    let ext: Vec<u16> = format!("{extension}\0").encode_utf16().collect();
     let mut file = vec![0u16; 1024];
     for (slot, unit) in file.iter_mut().zip(default_name.encode_utf16().take(1000)) {
         *slot = unit;

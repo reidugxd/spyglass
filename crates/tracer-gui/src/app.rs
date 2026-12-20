@@ -8,11 +8,13 @@ use crate::strip::Strip;
 use crate::table::Table;
 use crate::{savedialog, theme};
 use eframe::egui::{self, Align, Color32, Layout, Margin, RichText, Sense, TextEdit, pos2, vec2};
+use everyday::Check;
 use rowmenu::{Act, Dialog};
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+mod everyday;
 mod keys;
 mod panels;
 mod rowmenu;
@@ -59,6 +61,17 @@ pub struct App {
     internet_open: bool,
     alerts_open: bool,
     privacy_open: bool,
+    zoom: f32,
+    zoom_dirty: bool,
+    last_alert_toast: u64,
+    toasts_on: bool,
+    feed_open: bool,
+    disk_open: bool,
+    check_open: bool,
+    check: Check,
+    report_landscape: bool,
+    report_rect: Option<egui::Rect>,
+    png_slot: Arc<Mutex<Option<std::path::PathBuf>>>,
     toasts: Vec<(String, std::time::Instant)>,
     settings_open: bool,
     about_open: bool,
@@ -166,6 +179,17 @@ impl App {
             focus_search: false,
             internet_open: false,
             privacy_open: false,
+            zoom: 1.0,
+            zoom_dirty: false,
+            last_alert_toast: 0,
+            toasts_on: true,
+            feed_open: false,
+            disk_open: false,
+            check_open: false,
+            check: Check::default(),
+            report_landscape: false,
+            report_rect: None,
+            png_slot: Arc::default(),
             toasts: Vec::new(),
             alerts_open: false,
             settings_open: false,
@@ -284,6 +308,7 @@ impl App {
             Item::fixed(7).right(),                    // 7 internet
             Item::fixed(1).right(),                    // 8 alerts
             Item::fixed(3).right(),                    // 9 camera / microphone / location in use
+            Item::fixed(6).right(),                    // 10 tools menu
         ];
         responsive::row(self, ui, &items, Self::target_item);
     }
@@ -403,6 +428,7 @@ impl App {
                     ui.close();
                 }
             }
+            10 => self.tools_menu(ui),
             9 => {
                 let act = lock(&self.engine.shared).insights.consent_active();
                 if let Some(first) = act.first() {
@@ -494,6 +520,10 @@ impl App {
         self.strip.detail |= s.strip_detail;
         self.tour_done = s.tour_done || (path.is_none() && !force_tour);
         self.vt_confirmed = s.virustotal_confirmed;
+        self.zoom = s.zoom.clamp(0.7, 2.0);
+        self.zoom_dirty = true;
+        self.toasts_on = s.toasts;
+        tracer_view::privacy::set_enabled(s.privacy);
         if force_tour || (path.is_some() && !s.tour_done) {
             self.tour = Some(0);
         }
@@ -537,6 +567,9 @@ impl App {
             store_mb: self.engine.store_mb.load(Relaxed),
             tour_done: self.tour_done,
             virustotal_confirmed: self.vt_confirmed,
+            zoom: self.zoom,
+            privacy: tracer_view::privacy::enabled(),
+            toasts: self.toasts_on,
         }
     }
 
@@ -821,6 +854,7 @@ impl App {
                 Some(seq) => lock(&self.engine.shared)
                     .event(seq)
                     .and_then(|e| serde_json::to_string_pretty(&e).ok())
+                    .map(|t| tracer_view::privacy::apply(&t).into_owned())
                     .unwrap_or_else(|| "This event is no longer stored.".to_owned()),
             };
         }
@@ -1350,6 +1384,7 @@ impl eframe::App for App {
         self.dialogs(ui.ctx());
         self.pick_ui(ui.ctx());
         self.panels(ui.ctx());
+        self.everyday(ui.ctx());
         self.save_settings();
         self.tour_window(ui.ctx());
         if self.demo_menu {

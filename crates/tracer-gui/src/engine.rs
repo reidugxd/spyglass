@@ -713,6 +713,9 @@ impl Engine {
                         lock(&me.shared).push_batch(std::mem::take(&mut batch));
                     }
                 }
+                lock(&me.shared)
+                    .insights
+                    .digest_start(t_end - 60 * TICKS_PER_SEC);
                 batch.extend(demo_network_events(t_end));
                 lock(&me.shared)
                     .insights

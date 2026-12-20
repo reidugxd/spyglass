@@ -220,6 +220,11 @@ impl<G> RowCache<G> {
         }
     }
 
+    /// The text itself changes (privacy mode toggled): every cell must be formatted again.
+    pub fn invalidate_text(&mut self) {
+        self.epoch += 1;
+    }
+
     /// Text rendering changed (pixels per point, fonts): keep the text, drop the layouts.
     pub fn invalidate_layouts(&mut self) {
         self.epoch += 1;
@@ -277,7 +282,7 @@ fn format_row<G>(cells: &mut [Cell<G>; COLS], r: &RowData, l: &Layout) {
         r.op.as_str()
     });
     match r.path.as_deref() {
-        Some(p) => push_path(cells, p, l.path_chars()),
+        Some(p) => push_path(cells, &tracer_view::privacy::apply(p), l.path_chars()),
         None => cells[C_NAME].text.push_str("(unresolved)"),
     }
     if !r.result.is_empty() {
@@ -385,6 +390,11 @@ impl Table {
             cols: [[0; COLS]; 2],
             drag_acc: 0.0,
         }
+    }
+
+    /// Privacy mode was toggled: every cached cell is formatted again.
+    pub fn invalidate_text(&mut self) {
+        self.cache.invalidate_text();
     }
 
     #[cfg(test)]
@@ -612,7 +622,10 @@ impl Table {
                             .find(|&c| g.x(c) <= pos.x)
                             .unwrap_or(C_TIME);
                         self.menu_cell = match col {
-                            C_DIR => data.path.as_deref().unwrap_or("").to_owned(),
+                            C_DIR => {
+                                tracer_view::privacy::apply(data.path.as_deref().unwrap_or(""))
+                                    .into_owned()
+                            }
                             C_RESULT => data.result.as_str().to_owned(),
                             C_PROC => data.process.as_deref().unwrap_or("").to_owned(),
                             _ => {

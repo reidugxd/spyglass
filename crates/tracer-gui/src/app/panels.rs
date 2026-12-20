@@ -47,6 +47,7 @@ impl App {
             Some("internet") => self.internet_open = true,
             Some("alerts") => self.alerts_open = true,
             Some("privacy") => self.privacy_open = true,
+            Some(other) => self.open_everyday(Some(other)),
             _ => {}
         }
     }
@@ -81,11 +82,37 @@ impl App {
 
     /// Turns live camera/microphone/location starts into short toasts (bottom right, 8 s).
     fn consent_toasts(&mut self, ctx: &egui::Context) {
-        let events = lock(&self.engine.shared).insights.take_consent_events();
+        let (events, new_alerts) = {
+            let mut g = lock(&self.engine.shared);
+            let events = g.insights.take_consent_events();
+            let last = self.last_alert_toast;
+            let fresh: Vec<(u64, String)> = g
+                .insights
+                .alerts()
+                .iter()
+                .filter(|a| a.id > last && a.severity > tracer_engine::alerts::Severity::Info)
+                .map(|a| (a.id, a.title.clone()))
+                .collect();
+            if let Some(m) = g.insights.alerts().last() {
+                self.last_alert_toast = self.last_alert_toast.max(m.id);
+            }
+            (events, fresh)
+        };
         let now = std::time::Instant::now();
-        for u in events.iter().filter(|u| u.started) {
-            self.toasts
-                .push((format!("{} (Windows' record)", u.sentence()), now));
+        if self.toasts_on {
+            for u in events.iter().filter(|u| u.started) {
+                self.toasts
+                    .push((format!("{} (Windows' record)", u.sentence()), now));
+            }
+            for (_, title) in &new_alerts {
+                self.toasts
+                    .push((tracer_view::privacy::apply(title).into_owned(), now));
+            }
+            // At most three at once: a burst of alerts must not cover the window.
+            let n = self.toasts.len();
+            if n > 3 {
+                self.toasts.drain(..n - 3);
+            }
         }
         self.toasts
             .retain(|(_, t)| now.duration_since(*t) < std::time::Duration::from_secs(8));

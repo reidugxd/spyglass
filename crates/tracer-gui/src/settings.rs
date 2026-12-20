@@ -30,6 +30,12 @@ pub struct Settings {
     pub tour_done: bool,
     /// The one-time VirusTotal explanation was confirmed.
     pub virustotal_confirmed: bool,
+    /// Presentation zoom (Ctrl+= / Ctrl+- / Ctrl+0), 1.0 = normal.
+    pub zoom: f32,
+    /// Privacy mode: hide user name, computer name, SIDs and private IPs everywhere.
+    pub privacy: bool,
+    /// Pop-up notices for alerts, first internet use and camera/microphone use.
+    pub toasts: bool,
 }
 
 impl Default for Settings {
@@ -44,6 +50,9 @@ impl Default for Settings {
             columns_advanced: [0; 8],
             tour_done: false,
             virustotal_confirmed: false,
+            zoom: 1.0,
+            privacy: false,
+            toasts: true,
         }
     }
 }

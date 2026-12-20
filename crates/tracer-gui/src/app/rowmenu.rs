@@ -458,7 +458,7 @@ impl App {
             .pointer("/detail/status_name")
             .and_then(|x| x.as_str())
             .unwrap_or("");
-        Some(format!(
+        let line = format!(
             "{}\t{}\t{}\t{}\t{}\t{}",
             g("ts").unwrap_or_default(),
             g("proc").unwrap_or_default(),
@@ -466,7 +466,8 @@ impl App {
             g("op").unwrap_or_default(),
             g("path").unwrap_or_default(),
             status
-        ))
+        );
+        Some(tracer_view::privacy::apply(&line).into_owned())
     }
 
     /// Performs what the menu asked for.
