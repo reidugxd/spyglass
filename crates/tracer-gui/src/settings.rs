@@ -248,7 +248,7 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(
             d.join("a.toml"),
-            "[[rule]]\nid='x'\nseverity='low'\ntitle='t'\nwhy='w'\n",
+            "[[rule]]\nid='x'\nkind='file'\nseverity='low'\ntitle='t'\nwhy='w'\n",
         )
         .unwrap();
         std::fs::write(d.join("b.toml"), "[[rule\n").unwrap();

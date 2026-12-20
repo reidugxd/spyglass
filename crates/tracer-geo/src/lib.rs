@@ -165,7 +165,9 @@ mod size_probe {
     fn size_probe() {
         let raw_len = |gz: &[u8]| {
             let mut raw = Vec::new();
-            flate2::read::GzDecoder::new(gz).read_to_end(&mut raw).unwrap();
+            flate2::read::GzDecoder::new(gz)
+                .read_to_end(&mut raw)
+                .unwrap();
             raw.len()
         };
         let (c, a) = (raw_len(COUNTRY_GZ), raw_len(ASN_GZ));

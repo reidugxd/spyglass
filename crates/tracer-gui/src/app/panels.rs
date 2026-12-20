@@ -63,6 +63,10 @@ impl App {
             }
         }
         self.consent_toasts(ctx);
+        if self.last_signer_refresh.elapsed() >= std::time::Duration::from_secs(1) {
+            self.last_signer_refresh = std::time::Instant::now();
+            lock(&self.engine.shared).insights.refresh_signers();
+        }
         if self.privacy_open {
             self.privacy_window(ctx);
         }

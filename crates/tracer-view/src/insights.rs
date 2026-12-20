@@ -102,8 +102,17 @@ impl Insights {
     }
 
     /// "Check an app": start counting what happens from `ts` on (resets the previous report).
-    pub fn digest_start(&mut self, ts: i64) {
-        self.digest.start(ts);
+    pub fn digest_start(&mut self, ts: i64, targets: &[String]) {
+        self.digest.start(ts, targets);
+    }
+
+    /// Applies late signer answers to alerts already raised; true when one changed.
+    pub fn refresh_signers(&mut self) -> bool {
+        let changed = self.engine.refresh_signers(&mut self.alerts);
+        if changed {
+            self.alert_gen += 1;
+        }
+        changed
     }
 
     pub fn digest_stop(&mut self) {
@@ -384,7 +393,7 @@ mod tests {
     #[ignore]
     fn observe_cost_per_event() {
         let mut ins = Insights::default();
-        ins.digest_start(0);
+        ins.digest_start(0, &[]);
         let evs: Vec<Event> = (0..400_000u32)
             .map(|i| {
                 let (kind, op, path) = match i % 5 {

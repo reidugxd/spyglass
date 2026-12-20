@@ -179,14 +179,8 @@ fn verify_catalog(path: &Path, wide: &[u16]) -> Outcome {
     // SAFETY: `cat` is a catalog context from the call above; `info` is initialised with its size.
     let got = unsafe { CryptCATCatalogInfoFromContext(cat, &mut info, 0) };
     let outcome = if got.is_ok() {
-        let member: Vec<u16> = wide
-            .iter()
-            .copied()
-            .take_while(|&c| c != 0)
-            .collect::<Vec<_>>();
         let tag: String = hash.iter().map(|b| format!("{b:02X}")).collect();
         let tag_w: Vec<u16> = tag.encode_utf16().chain(Some(0)).collect();
-        let _ = member;
         let mut ci = WINTRUST_CATALOG_INFO {
             cbStruct: size_of::<WINTRUST_CATALOG_INFO>() as u32,
             pcwszCatalogFilePath: PCWSTR(info.wszCatalogFile.as_ptr()),
@@ -273,7 +267,12 @@ impl SignerCache {
             .name("signer-cache".into())
             .spawn(move || {
                 while let Ok(path) = rx.recv() {
-                    let s = classify(&describe(Path::new(&path)));
+                    // A file that is gone (a self-deleting installer) tells nothing about its signer.
+                    let s = if Path::new(&path).exists() {
+                        classify(&describe(Path::new(&path)))
+                    } else {
+                        tracer_engine::alerts::Signer::Unknown
+                    };
                     if let Ok(mut d) = worker.done.lock() {
                         d.insert(path.clone(), s);
                     }

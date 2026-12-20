@@ -153,6 +153,9 @@ pub struct Report {
 #[derive(Default)]
 pub struct Digest {
     active: bool,
+    /// Programs to count (lowercase names, or numeric pids as text); empty = everything.
+    names: Vec<String>,
+    pids: std::collections::HashSet<u32>,
     started: i64,
     last: i64,
     files_read: u64,
@@ -187,8 +190,10 @@ fn top(m: &HashMap<String, u64>, n: usize) -> Vec<(String, u64)> {
 
 impl Digest {
     /// Starts counting (resets everything). `ts` is a FILETIME; alerts at or after it are the app's.
-    pub fn start(&mut self, ts: i64) {
+    pub fn start(&mut self, ts: i64, targets: &[String]) {
         *self = Digest {
+            names: targets.iter().map(|t| t.to_ascii_lowercase()).collect(),
+            pids: targets.iter().filter_map(|t| t.parse().ok()).collect(),
             active: true,
             started: ts,
             last: ts,
@@ -211,6 +216,25 @@ impl Digest {
     pub fn observe(&mut self, e: &Event) {
         if !self.active {
             return;
+        }
+        if !self.names.is_empty() {
+            // Only the chosen programs and the programs they start.
+            let by_name = e
+                .process
+                .as_deref()
+                .is_some_and(|p| self.names.iter().any(|n| n.eq_ignore_ascii_case(p)));
+            if by_name {
+                self.pids.insert(e.pid);
+            }
+            if e.kind == Kind::Process && e.op == Op::Start {
+                let parent = e.detail.get("ppid").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                if self.pids.contains(&parent) {
+                    self.pids.insert(e.pid);
+                }
+            }
+            if !by_name && !self.pids.contains(&e.pid) {
+                return;
+            }
         }
         self.last = self.last.max(e.ts);
         let path = e.path.as_deref().unwrap_or("");
@@ -478,7 +502,7 @@ mod tests {
     fn a_digest_counts_only_while_active_and_summarizes() {
         let mut d = Digest::default();
         d.observe(&ev(Kind::File, Op::Write, "a.exe", "C:\\ignored\\x"));
-        d.start(50);
+        d.start(50, &[]);
         for i in 0..3 {
             d.observe(&ev(
                 Kind::File,
@@ -529,9 +553,29 @@ mod tests {
     }
 
     #[test]
+    fn a_digest_with_targets_counts_only_them_and_their_children() {
+        let mut d = Digest::default();
+        d.start(0, &["notepad.exe".to_owned()]);
+        d.observe(&ev(Kind::File, Op::Write, "notepad.exe", "C:\\a\\x"));
+        let mut other = ev(Kind::File, Op::Write, "other.exe", "C:\\b\\y");
+        other.pid = 2;
+        d.observe(&other);
+        let mut child = ev(Kind::Process, Op::Start, "notepad.exe", "C:\\c\\child.exe");
+        child.pid = 77;
+        child.process = Some("child.exe".into());
+        child.detail.insert("ppid".into(), json!(1));
+        d.observe(&child);
+        let mut w = ev(Kind::File, Op::Write, "child.exe", "C:\\c\\z");
+        w.pid = 77;
+        d.observe(&w);
+        let r = d.report(&[]);
+        assert_eq!(r.files_written, 2, "notepad and its child, not other.exe");
+    }
+
+    #[test]
     fn a_report_names_no_verdict() {
         let mut d = Digest::default();
-        d.start(0);
+        d.start(0, &[]);
         d.observe(&ev(Kind::Image, Op::Load, "a.exe", "C:\\Temp\\z.dll"));
         let r = d.report(&[]);
         let text = r

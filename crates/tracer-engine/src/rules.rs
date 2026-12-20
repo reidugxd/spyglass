@@ -8,6 +8,7 @@ use serde::Deserialize;
 pub const DEFAULT_RULES: &str = include_str!("../rules/default.toml");
 
 #[derive(Debug, Clone, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct Rule {
     pub id: String,
     pub attack: Option<String>,
@@ -71,6 +72,23 @@ pub fn parse(text: &str) -> Result<Vec<Rule>, String> {
             for s in v.iter_mut() {
                 *s = s.to_ascii_lowercase();
             }
+        }
+    }
+    for r in &rules {
+        let has_matcher = r.kind.is_some()
+            || !(r.ops.is_empty()
+                && r.path_any.is_empty()
+                && r.path_all.is_empty()
+                && r.name_any.is_empty()
+                && r.value_any.is_empty()
+                && r.process_any.is_empty()
+                && r.parent_any.is_empty()
+                && r.process_path_any.is_empty());
+        if !has_matcher {
+            return Err(format!(
+                "rule '{}' has no condition and would match everything",
+                r.id
+            ));
         }
     }
     Ok(rules)
@@ -249,7 +267,7 @@ mod tests {
         let base = parse(DEFAULT_RULES).unwrap();
         let n = base.len();
         let mine = parse(
-            "[[rule]]\nid='persistence-run-key'\nseverity='low'\ntitle='t'\nwhy='w'\n[[rule]]\nid='mine'\nseverity='info'\ntitle='t'\nwhy='w'\n",
+            "[[rule]]\nid='persistence-run-key'\nkind='file'\nseverity='low'\ntitle='t'\nwhy='w'\n[[rule]]\nid='mine'\nkind='file'\nseverity='info'\ntitle='t'\nwhy='w'\n",
         )
         .unwrap();
         let m = merge(base, mine);
@@ -260,6 +278,20 @@ mod tests {
                 .unwrap()
                 .severity,
             "low"
+        );
+    }
+
+    #[test]
+    fn a_rule_without_conditions_or_with_a_misspelled_field_is_rejected() {
+        assert!(parse("[[rule]]\nid='x'\nseverity='low'\ntitle='t'\nwhy='w'\n").is_err());
+        assert!(
+            parse("[[rule]]\nid='x'\nseverity='low'\nkind='file'\npath_anny=['a']\ntitle='t'\nwhy='w'\n")
+                .is_err()
+        );
+        assert!(
+            parse("[[rule]]\nid='x'\nseverity='low'\nprocess_not=['a.exe']\ntitle='t'\nwhy='w'\n")
+                .is_err(),
+            "only exclusions is not a condition"
         );
     }
 

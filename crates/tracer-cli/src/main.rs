@@ -102,7 +102,8 @@ struct Cli {
 
     /// Also print behavior alerts (unusual activity, with a plain explanation and a MITRE ATT&CK id)
     /// as `{"kind":"alert",...}` lines. Needs the ops the rules look at (`-o` with file, reg, proc
-    /// and image; `net` for the network rules).
+    /// and image; `net` for the network rules). The rules only see the events that pass `-p` and
+    /// `-o`: a process chain needs the parent's Start event, so use `--children` or no `-p`.
     #[arg(long, conflicts_with_all = ["tui", "raw", "cleanup"])]
     alerts: bool,
 

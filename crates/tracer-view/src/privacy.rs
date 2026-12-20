@@ -40,14 +40,31 @@ pub fn apply(s: &str) -> Cow<'_, str> {
     if !enabled() {
         return Cow::Borrowed(s);
     }
-    let (user, computer) = ident().read().map(|g| g.clone()).unwrap_or_default();
-    mask_with(s, &user, &computer)
+    mask(s)
 }
 
 /// The same, always on (reports and exports use this when their own privacy option is set).
 pub fn mask(s: &str) -> Cow<'_, str> {
-    let (user, computer) = ident().read().map(|g| g.clone()).unwrap_or_default();
-    mask_with(s, &user, &computer)
+    match ident().read() {
+        Ok(g) => mask_with(s, &g.0, &g.1),
+        Err(_) => Cow::Borrowed(s),
+    }
+}
+
+/// Masks every string inside a JSON value (keys are left alone). Use this, not [`mask`] on the
+/// serialized text: JSON escapes a backslash as two, which no path pattern would match.
+pub fn mask_json(v: &mut serde_json::Value, always: bool) {
+    match v {
+        serde_json::Value::String(s) => {
+            let masked = if always { mask(s) } else { apply(s) };
+            if let Cow::Owned(m) = masked {
+                *s = m;
+            }
+        }
+        serde_json::Value::Array(a) => a.iter_mut().for_each(|x| mask_json(x, always)),
+        serde_json::Value::Object(o) => o.values_mut().for_each(|x| mask_json(x, always)),
+        _ => {}
+    }
 }
 
 fn replace_ci(s: &str, needle: &str, with: &str, boundary: bool) -> Option<String> {
@@ -270,6 +287,22 @@ mod tests {
             mask_with("C:\\Windows\\x", "Reidu", "PC1"),
             Cow::Borrowed(_)
         ));
+    }
+
+    #[test]
+    fn json_strings_are_masked_inside_the_value_not_the_escaped_text() {
+        set_identity("Reidu", "PC1");
+        let mut v =
+            serde_json::json!({"a": r"C:\Users\Reidu\Documents\x.txt", "n": [r"\\PC1\share", 5]});
+        let text = v.to_string();
+        assert!(
+            mask(&text).contains("Reidu"),
+            "the escaped text defeats the path pattern"
+        );
+        mask_json(&mut v, true);
+        let out = v.to_string();
+        assert!(!out.contains("Reidu") && !out.contains("PC1"), "{out}");
+        assert!(out.contains("%USERPROFILE%"));
     }
 
     #[test]

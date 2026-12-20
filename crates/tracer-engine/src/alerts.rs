@@ -103,6 +103,10 @@ pub struct Alert {
     pub signer: Signer,
     /// The path (file, key, image) that triggered it, for jumping to the evidence.
     pub evidence: Option<String>,
+    /// The acting program's image path and the severity before the signer adjustment, kept so
+    /// the severity can be corrected when the signer answer arrives later.
+    pub image: Option<String>,
+    pub base: Severity,
 }
 
 impl Alert {
@@ -259,7 +263,28 @@ impl AlertEngine {
             process: None,
             signer: Signer::Unknown,
             evidence: None,
+            image: None,
+            base: Severity::High,
         }
+    }
+
+    /// Applies signer answers that arrived after an alert was raised (the lookup never blocks, so
+    /// the first alert of a program is raised with `Unknown`). Returns true when something changed.
+    pub fn refresh_signers(&mut self, alerts: &mut [Alert]) -> bool {
+        let mut changed = false;
+        for a in alerts.iter_mut() {
+            if a.signer != Signer::Unknown {
+                continue;
+            }
+            let Some(img) = a.image.clone() else { continue };
+            let s = self.signer_of(Some(&img));
+            if s != Signer::Unknown {
+                a.signer = s;
+                a.severity = adjust(a.base, s);
+                changed = true;
+            }
+        }
+        changed
     }
 
     fn signer_of(&mut self, image: Option<&str>) -> Signer {
@@ -319,6 +344,8 @@ impl AlertEngine {
             process: e.process.clone(),
             signer,
             evidence: e.path.clone(),
+            image,
+            base,
         });
     }
 
@@ -434,7 +461,7 @@ impl AlertEngine {
                     return;
                 }
                 let r = self.rates.entry(e.pid).or_default();
-                if e.ts - r.start > RATE_WINDOW || e.ts < r.start {
+                if e.ts - r.start > RATE_WINDOW {
                     *r = Rate {
                         start: e.ts,
                         ..Rate::default()
@@ -1211,6 +1238,60 @@ mod tests {
             run(Signer::Unknown).is_empty(),
             "not looked up yet: no guess"
         );
+    }
+
+    #[test]
+    fn a_late_signer_answer_corrects_an_alert_that_was_raised_without_it() {
+        use std::sync::{Arc, Mutex};
+        let answer = Arc::new(Mutex::new(Signer::Unknown));
+        let a2 = Arc::clone(&answer);
+        let mut a = AlertEngine::default();
+        a.set_signer(Box::new(move |_| *a2.lock().unwrap()));
+        a.observe(&ev(
+            Kind::Process,
+            Op::Start,
+            8,
+            "inst.exe",
+            "C:\\Program Files\\X\\inst.exe",
+            &[("ppid", json!(1))],
+        ));
+        let mut got = a.observe(&ev(
+            Kind::Registry,
+            Op::SetValue,
+            8,
+            "inst.exe",
+            "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+            &[("value", json!("x"))],
+        ));
+        assert_eq!(got[0].severity, Severity::Medium);
+        assert!(!a.refresh_signers(&mut got), "still unknown");
+        *answer.lock().unwrap() = Signer::Trusted;
+        assert!(a.refresh_signers(&mut got));
+        assert_eq!(
+            (got[0].severity, got[0].signer),
+            (Severity::Low, Signer::Trusted)
+        );
+        assert!(!a.refresh_signers(&mut got), "settled");
+    }
+
+    #[test]
+    fn events_that_arrive_slightly_out_of_order_do_not_reset_the_rate_window() {
+        let mut a = AlertEngine::default();
+        let mut fired = false;
+        for i in 0..RANSOM_WRITES {
+            let mut e = ev(
+                Kind::File,
+                Op::Write,
+                9,
+                "enc.exe",
+                &format!("C:\\Users\\x\\Documents\\f{i}.txt"),
+                &[],
+            );
+            // Every other event is a little older than the one before it (per-CPU buffers).
+            e.ts += if i % 2 == 0 { 1_000 } else { -1_000 } + i64::from(i) * 100;
+            fired |= !a.observe(&e).is_empty();
+        }
+        assert!(fired, "interleaved timestamps must not defeat the detector");
     }
 
     #[test]

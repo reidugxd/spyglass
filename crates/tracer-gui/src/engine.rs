@@ -206,6 +206,8 @@ pub struct Engine {
     capture: Mutex<Option<Capture<()>>>,
     capture_cfg: Mutex<CaptureConfig>,
     stop_feed: Arc<AtomicBool>,
+    /// Bumped for every session watcher, so an old watcher stops when a newer one exists.
+    watch_gen: std::sync::atomic::AtomicU64,
 }
 
 impl Engine {
@@ -241,6 +243,7 @@ impl Engine {
             capture: Mutex::new(None),
             capture_cfg: Mutex::new(capture),
             stop_feed: Arc::new(AtomicBool::new(false)),
+            watch_gen: std::sync::atomic::AtomicU64::new(0),
         });
         engine.apply_targets(&settings.targets);
         // Paging I/O (the memory manager moving pages) is noise by default; the filter row can show it.
@@ -489,11 +492,15 @@ impl Engine {
     /// raises a high alert. Our own stop takes the capture out first, so it never trips this.
     fn watch_for_external_stop(self: &Arc<Self>) {
         let me = Arc::clone(self);
+        let mine = self.watch_gen.fetch_add(1, Relaxed) + 1;
         let _ = std::thread::Builder::new()
             .name("session-watch".into())
             .spawn(move || {
                 loop {
                     std::thread::sleep(Duration::from_millis(500));
+                    if me.watch_gen.load(Relaxed) != mine {
+                        return;
+                    }
                     let ended = match me.capture.lock() {
                         Ok(g) => match g.as_ref() {
                             None => return,
@@ -715,7 +722,7 @@ impl Engine {
                 }
                 lock(&me.shared)
                     .insights
-                    .digest_start(t_end - 60 * TICKS_PER_SEC);
+                    .digest_start(t_end - 60 * TICKS_PER_SEC, &[]);
                 batch.extend(demo_network_events(t_end));
                 lock(&me.shared)
                     .insights

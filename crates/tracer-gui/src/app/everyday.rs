@@ -14,6 +14,9 @@ use tracer_view::{lock, privacy};
 pub struct Check {
     pub secs: u32,
     pub started: Option<Instant>,
+    /// Start was pressed; the timer begins only when the capture really runs.
+    pub waiting: bool,
+    pub error: Option<String>,
     pub done: bool,
     /// We started the capture for this check, so we stop it again when the time is up.
     pub started_capture: bool,
@@ -26,6 +29,8 @@ impl Default for Check {
         Check {
             secs: 60,
             started: None,
+            waiting: false,
+            error: None,
             done: false,
             started_capture: false,
             hide_names: true,
@@ -280,6 +285,29 @@ impl App {
 
     /// Time keeping of the wizard: when the watch time is up, freeze the report.
     fn check_tick(&mut self) {
+        if self.check.waiting {
+            match self.engine.phase() {
+                super::Phase::Running | super::Phase::Synthetic(_) => {
+                    self.check.waiting = false;
+                    self.check.started = Some(Instant::now());
+                    let targets = self
+                        .engine
+                        .targets
+                        .lock()
+                        .map(|t| t.clone())
+                        .unwrap_or_default();
+                    lock(&self.engine.shared)
+                        .insights
+                        .digest_start(crate::engine::now_filetime(), &targets);
+                }
+                super::Phase::Failed(msg) => {
+                    self.check.waiting = false;
+                    self.check.started_capture = false;
+                    self.check.error = Some(msg);
+                }
+                _ => {}
+            }
+        }
         let Some(t0) = self.check.started else { return };
         if t0.elapsed() >= Duration::from_secs(u64::from(self.check.secs)) {
             self.check.started = None;
@@ -337,7 +365,13 @@ impl App {
                 });
                 ui.add_space(8.0);
                 ui.label(RichText::new("3. Start, then use the app").font(theme::bold_font(14.0)));
-                if let Some(t0) = self.check.started {
+                if let Some(msg) = &self.check.error {
+                    ui.label(RichText::new(format!("Could not start watching: {msg}")).color(P.fail));
+                }
+                if self.check.waiting {
+                    ui.label("Starting the capture…");
+                    ui.ctx().request_repaint_after(Duration::from_millis(250));
+                } else if let Some(t0) = self.check.started {
                     let left = u64::from(self.check.secs).saturating_sub(t0.elapsed().as_secs());
                     ui.add(
                         egui::ProgressBar::new(
@@ -369,10 +403,8 @@ impl App {
     }
 
     fn begin_check(&mut self) {
-        lock(&self.engine.shared)
-            .insights
-            .digest_start(crate::engine::now_filetime());
-        self.check.started = Some(Instant::now());
+        self.check.waiting = true;
+        self.check.error = None;
         let phase = self.engine.phase();
         if matches!(
             phase,
@@ -500,12 +532,9 @@ impl App {
         let text: String = lines
             .iter()
             .map(|v| {
-                let s = v.to_string();
-                if mask {
-                    privacy::mask(&s).into_owned()
-                } else {
-                    privacy::apply(&s).into_owned()
-                }
+                let mut v = v.clone();
+                privacy::mask_json(&mut v, mask);
+                v.to_string()
             })
             .collect::<Vec<_>>()
             .join("\n")
