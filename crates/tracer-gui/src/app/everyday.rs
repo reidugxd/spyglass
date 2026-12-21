@@ -87,6 +87,15 @@ impl App {
         }
     }
 
+    /// The elevated window taking over a check the user started: `--autostart` starts the capture,
+    /// the timer begins when it runs and the capture stops when the time is up.
+    pub fn resume_check(&mut self, secs: u32) {
+        self.check_open = true;
+        self.check.secs = secs;
+        self.check.waiting = true;
+        self.check.started_capture = true;
+    }
+
     /// The four Frosted glass choices (menu, Settings and the tour share this).
     pub(super) fn frost_choices(&mut self, ui: &mut egui::Ui) {
         use crate::settings::Frost;
@@ -445,7 +454,10 @@ impl App {
                 self.check.started_capture = true;
                 self.engine.start_capture();
             } else {
-                self.engine.relaunch_elevated();
+                self.engine.relaunch_elevated_with(vec![
+                    "--resume-check".to_owned(),
+                    self.check.secs.to_string(),
+                ]);
             }
         }
     }

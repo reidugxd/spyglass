@@ -99,6 +99,10 @@ struct Args {
     #[arg(long, hide = true, value_name = "WINDOW")]
     open: Option<String>,
 
+    /// Internal: the elevated relaunch continues a "Check an app" run of this many seconds.
+    #[arg(long, hide = true, value_name = "SECS")]
+    resume_check: Option<u32>,
+
     /// Screenshots: privacy mode on, hiding the demo's user name ("someone").
     #[arg(long, hide = true)]
     demo_privacy: bool,
@@ -264,6 +268,7 @@ fn main() -> eframe::Result {
     let minimized = args.minimized;
     let legend = args.legend;
     let open = args.open.clone();
+    let resume_check = args.resume_check;
     let demo_privacy = args.demo_privacy;
     let strip_detail = args.strip_detail;
     let quit_after = args.quit_after.map(Duration::from_secs);
@@ -328,6 +333,9 @@ fn main() -> eframe::Result {
             a.set_glass_plan(glass_kind, faux.as_deref());
             a.wallpaper_only = args_wallpaper_only;
             a.open_window(open.as_deref());
+            if let Some(secs) = resume_check {
+                a.resume_check(secs);
+            }
             if demo_privacy {
                 tracer_view::privacy::set_identity("someone", "DEMO-PC");
                 a.set_privacy(true);

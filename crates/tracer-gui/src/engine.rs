@@ -545,23 +545,19 @@ impl Engine {
     /// Relaunches this program elevated (the shell shows the UAC prompt) with `--autostart`;
     /// closes this window once the elevated one is on its way.
     pub fn relaunch_elevated(self: &Arc<Self>) {
+        self.relaunch_elevated_with(Vec::new());
+    }
+
+    /// Same, with extra flags for the new window (the wizard's state).
+    pub fn relaunch_elevated_with(self: &Arc<Self>, extra: Vec<String>) {
         self.set_phase(Phase::WaitingForUac);
         let me = Arc::clone(self);
         let _ = std::thread::Builder::new()
             .name("uac".into())
             .spawn(move || {
                 let exe = std::env::current_exe().unwrap_or_default();
-                let mut args: Vec<String> = std::env::args().skip(1).collect();
-                if !args.iter().any(|a| a == "--autostart") {
-                    args.push("--autostart".to_owned());
-                }
-                // Keep the targets the user chose in the window.
-                if !args.iter().any(|a| a == "-p" || a == "--proc") {
-                    for t in me.targets.lock().map(|t| t.clone()).unwrap_or_default() {
-                        args.push("--proc".to_owned());
-                        args.push(t);
-                    }
-                }
+                let targets = me.targets.lock().map(|t| t.clone()).unwrap_or_default();
+                let args = elevated_args(std::env::args().skip(1).collect(), targets, extra);
                 match etw_core::elevation::relaunch_elevated(&exe, &args) {
                     Ok(etw_core::elevation::Relaunch::Started) => {
                         if let Some(ctx) = me.repaint.ctx() {
@@ -1032,6 +1028,27 @@ fn demo_consent(t_end: i64) -> Vec<tracer_engine::consent::Recent> {
     ]
 }
 
+/// The command line of the elevated window: the current one, `--autostart`, the targets chosen in
+/// the window and `extra` (a repeated flag wins over the old one, so nothing is duplicated).
+fn elevated_args(mut args: Vec<String>, targets: Vec<String>, extra: Vec<String>) -> Vec<String> {
+    if !args.iter().any(|a| a == "--autostart") {
+        args.push("--autostart".to_owned());
+    }
+    if !args.iter().any(|a| a == "-p" || a == "--proc") {
+        for t in targets {
+            args.push("--proc".to_owned());
+            args.push(t);
+        }
+    }
+    if let Some(flag) = extra.first()
+        && let Some(i) = args.iter().position(|a| a == flag)
+    {
+        args.drain(i..(i + 2).min(args.len()));
+    }
+    args.extend(extra);
+    args
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1060,5 +1077,28 @@ mod tests {
         let a = now_filetime();
         assert!(a > 133_000_000_000_000_000, "{a}");
         assert!(now_filetime() >= a);
+    }
+}
+
+#[cfg(test)]
+mod relaunch_tests {
+    use super::elevated_args;
+
+    fn v(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn elevated_window_keeps_targets_and_the_wizard_once() {
+        let first = elevated_args(v(&[]), v(&["a.exe"]), v(&["--resume-check", "120"]));
+        assert_eq!(
+            first,
+            v(&["--autostart", "--proc", "a.exe", "--resume-check", "120"])
+        );
+        let again = elevated_args(first, v(&["a.exe"]), v(&["--resume-check", "30"]));
+        assert_eq!(
+            again,
+            v(&["--autostart", "--proc", "a.exe", "--resume-check", "30"])
+        );
     }
 }
