@@ -12,9 +12,10 @@
 
 use crate::theme::{self, P};
 use eframe::egui::{self, Color32, FontId, Rect, RichText, Sense, pos2, vec2};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
+use tracer_engine::alerts::{Alert, Severity};
 use tracer_view::style::{ellipsize_middle_into, time_of_day_into};
 use tracer_view::{RowData, Shared, lock};
 
@@ -339,8 +340,21 @@ pub struct TableOut {
     pub at_bottom: bool,
 }
 
+/// The events that raised an alert, keyed the way a table row can be matched to them.
+fn alert_marks(alerts: &[Alert]) -> BTreeMap<(i64, u32), Severity> {
+    let mut marks = BTreeMap::new();
+    for a in alerts {
+        let worst = marks.entry((a.ts, a.pid)).or_insert(a.severity);
+        *worst = a.severity.max(*worst);
+    }
+    marks
+}
+
 /// The table widget's state: the cache, the reused row buffer and the selection.
 pub struct Table {
+    /// (time, pid) of the events that raised an alert, with the worst severity among them.
+    marks: BTreeMap<(i64, u32), Severity>,
+    marks_gen: u64,
     cache: RowCache<Arc<egui::Galley>>,
     rows: Vec<RowData>,
     ppp: f32,
@@ -378,6 +392,8 @@ impl Table {
             icon_font: theme::icon_font(theme::ROW_ICON_SIZE),
             selected: None,
             multi: BTreeSet::new(),
+            marks: BTreeMap::new(),
+            marks_gen: 0,
             anchor_row: None,
             menu_row: None,
             menu_cell: String::new(),
@@ -503,6 +519,13 @@ impl Table {
         bookmarks: &BTreeSet<u64>,
         menu: &mut RowMenu<'_>,
     ) -> TableOut {
+        {
+            let g = lock(view);
+            if self.marks_gen != g.insights.alert_generation() {
+                self.marks_gen = g.insights.alert_generation();
+                self.marks = alert_marks(g.insights.alerts());
+            }
+        }
         let ppp = ui.ctx().pixels_per_point();
         if (ppp - self.ppp).abs() > f32::EPSILON {
             self.ppp = ppp;
@@ -708,6 +731,16 @@ impl Table {
                 if r.highlight {
                     painter.rect_filled(row_rect, 0.0, P.highlight);
                 }
+                if let Some(&sev) = self.marks.get(&(r.ts, r.pid)) {
+                    painter.rect_filled(
+                        Rect::from_min_size(
+                            row_rect.min,
+                            vec2(theme::SELECTION_BAR_WIDTH, theme::ROW_HEIGHT),
+                        ),
+                        0.0,
+                        crate::app::severity_color(sev),
+                    );
+                }
                 if bookmarks.contains(&r.seq) {
                     painter.circle_filled(
                         pos2(rect.left() + 6.0, y + theme::ROW_HEIGHT / 2.0),
@@ -839,6 +872,15 @@ mod tests {
         let before = ALLOCS.with(StdCell::get);
         let r = f();
         (r, ALLOCS.with(StdCell::get) - before)
+    }
+
+    #[test]
+    fn a_row_with_two_alerts_is_marked_with_the_worst_one() {
+        let high = tracer_engine::alerts::AlertEngine::default().external_stop(7);
+        let mut low = high.clone();
+        low.severity = Severity::Low;
+        let marks = alert_marks(&[high.clone(), low]);
+        assert_eq!(marks.get(&(high.ts, high.pid)), Some(&Severity::High));
     }
 
     fn event(i: usize) -> Event {

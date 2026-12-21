@@ -536,8 +536,8 @@ Goal: flag behavior a normal program shouldn't do, in plain words. Suspicious do
 
 **M9 - Backlog batch (owner asked on 2026-12-22 for all of it; one commit per item; keep the status here).**
 Gate for items touching `etw-core` or the pipeline: live `--ignored` test + 0-drop stress gate + `/code-review`, all needing an elevated terminal. Until they ran, say "written, not run live", never "done".
-- [ ] 1. "Check an app" keeps its app and duration across the elevated relaunch.
-- [ ] 2. Rows that raised an alert are marked in the table.
+- [x] 1. "Check an app" keeps its app and duration across the elevated relaunch.
+- [x] 2. Rows that raised an alert are marked in the table.
 - [ ] 3. Filter expression (`--filter`, GUI search): one parser, no dependency, bad expression fails before the session.
 - [ ] 4. Registry and file rundown: names of keys/files opened before the trace (handle snapshot after the session is live; live events win; disk files only; never guess).
 - [ ] 5. Stack traces, opt-in, frames as module+offset, no symbol downloads.
