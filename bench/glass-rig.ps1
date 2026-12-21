@@ -19,9 +19,12 @@ $bg=Start-Process $Exe -ArgumentList '--demo','--no-settings','--faux-bg',$Wall,
 Start-Sleep 3; Top $bg
 $args2=@('--demo','--no-settings','--backdrop',$Kind,'--window-size','1280x760','--window-pos','300,200')+@($Extra -split ' ' | ? {$_})
 $fg=Start-Process $Exe -ArgumentList $args2 -PassThru
-Start-Sleep 5; Top $fg; Start-Sleep 1
+Start-Sleep 5; Top $bg; Top $fg; Start-Sleep 2
 $r=New-Object GR+RECT; [GR]::GetWindowRect($fg.MainWindowHandle,[ref]$r)|Out-Null
 $w=$r.R-$r.L;$h=$r.B-$r.T
-$bmp=New-Object Drawing.Bitmap $w,$h; $g=[Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($r.L,$r.T,0,0,$bmp.Size); $bmp.Save($Out)
+# Windows 11 windows have an invisible 8 px resize border left, right and bottom: what shows there is
+# whatever is behind the window (possibly another app), so it is cropped away before saving.
+$b=8; $cw=$w-2*$b; $ch=$h-$b
+$bmp=New-Object Drawing.Bitmap $cw,$ch; $g=[Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($r.L+$b,$r.T,0,0,$bmp.Size); $bmp.Save($Out)
 Stop-Process -Id $fg.Id,$bg.Id -Force
-"saved $Out ${w}x$h"
+"saved $Out ${cw}x$ch"

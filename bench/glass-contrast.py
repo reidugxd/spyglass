@@ -8,7 +8,7 @@ import sys
 from PIL import Image, ImageFilter
 
 TEXT = {"text": (0xDC, 0xE3, 0xF0), "dim": (0xB4, 0xBF, 0xD4)}
-# (name, box in window pixels, which colours are drawn there). The window is 1296x799 at 100 % scale.
+# (name, box in picture pixels (the 8 px invisible window border is cropped by the rig), which colours are drawn there). The window is 1296x799 at 100 % scale.
 REGIONS = [
     ("toolbar card", (30, 40, 1270, 68), ("text", "dim")),
     ("filter card", (30, 168, 1270, 198), ("text", "dim")),

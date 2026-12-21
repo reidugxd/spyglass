@@ -572,6 +572,9 @@ impl Table {
         self.resize_handles(ui, hrect, &g, &layout, cw);
 
         let total = lock(view).visible_len();
+        // A scrollbar that reserves a column on the right would make the right inset larger than the
+        // left one; a floating bar overlays the rows instead.
+        ui.spacing_mut().scroll = egui::style::ScrollStyle::floating();
         let mut area = egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .stick_to_bottom(self.follow);

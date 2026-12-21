@@ -66,6 +66,8 @@ pub struct App {
     zoom: f32,
     zoom_dirty: bool,
     last_alert_toast: u64,
+    bands: Vec<Band>,
+    root_rect: egui::Rect,
     toasts_flag: Arc<std::sync::atomic::AtomicBool>,
     glass_kind: crate::backdrop::Kind,
     glass_done: bool,
@@ -135,34 +137,41 @@ fn floating(x: i8, y: i8) -> egui::Frame {
         .shadow(theme::float_shadow())
 }
 
-/// Gap between cards (the frosted window shows through it).
-const CARD_GAP_X: i8 = 8;
-const CARD_GAP_Y: i8 = 3;
-
-/// An L1 card: a darker translucent navy with rounded corners, separated from its neighbours by a
-/// gap of frosted window. With glass off it is the old flat bar (no gap, no rounding).
+/// A band of the window (toolbar, strip, filters, table, status): translucent L1 navy, flush with the
+/// window's left and right edges (no side gutters, no rounding); bands are told apart by a 1 px
+/// hairline ([`gloss`]), not by gaps. Rounded, inset surfaces are only the floating layers.
 fn card(fill: Color32, x: i8, y: i8) -> egui::Frame {
-    let f = bar(fill, x, y);
-    if theme::glass() {
-        f.corner_radius(egui::CornerRadius::same(theme::R_PANEL))
-            .outer_margin(Margin::symmetric(CARD_GAP_X, CARD_GAP_Y))
-    } else {
-        f
-    }
+    bar(fill, x, y)
 }
 
-/// The glossy cue of a card: a 1 px light hairline all around and a faint sheen fading out below
-/// the top edge. `panel` is the rectangle a panel reported (the card sits inside its outer margin).
-fn gloss(ui: &egui::Ui, panel: egui::Rect) {
+/// Where a band's frame ends; recorded for the alignment test.
+#[derive(Debug, Clone)]
+#[cfg_attr(not(test), allow(dead_code))]
+struct Band {
+    name: &'static str,
+    panel: egui::Rect,
+    content: egui::Rect,
+}
+
+/// The separator and the gloss of a band: a 1 px white hairline (about 8 %) along its top edge and a
+/// faint sheen fading out below it. `vertical` marks a band that sits beside the table (the drawer):
+/// its hairline runs down its left edge instead.
+fn gloss(ui: &egui::Ui, panel: egui::Rect, vertical: bool) {
     if !theme::glass() {
         return;
     }
-    let rect = panel.shrink2(egui::vec2(f32::from(CARD_GAP_X), f32::from(CARD_GAP_Y)));
-    let r = theme::R_PANEL as f32;
     let p = ui.painter();
+    if vertical {
+        p.vline(
+            panel.left() + 0.5,
+            panel.y_range(),
+            egui::Stroke::new(1.0, theme::hairline()),
+        );
+        return;
+    }
     let sheen = egui::Rect::from_min_size(
-        rect.min + egui::vec2(r * 0.6, 1.0),
-        egui::vec2((rect.width() - r * 1.2).max(0.0), rect.height().min(30.0)),
+        panel.min + egui::vec2(0.0, 1.0),
+        egui::vec2(panel.width(), panel.height().min(28.0)),
     );
     let mut mesh = egui::Mesh::default();
     let (hi, lo) = (
@@ -176,11 +185,10 @@ fn gloss(ui: &egui::Ui, panel: egui::Rect) {
     mesh.add_triangle(0, 1, 2);
     mesh.add_triangle(0, 2, 3);
     p.add(egui::Shape::mesh(mesh));
-    p.rect_stroke(
-        rect,
-        egui::CornerRadius::same(theme::R_PANEL),
-        egui::Stroke::new(1.0, theme::rim()),
-        egui::StrokeKind::Inside,
+    p.hline(
+        panel.x_range(),
+        panel.top() + 0.5,
+        egui::Stroke::new(1.0, theme::hairline()),
     );
 }
 
@@ -235,6 +243,25 @@ pub(crate) fn device_use_text(active: &[tracer_engine::consent::ConsentUse]) -> 
         });
     }
     format!("{}, now", groups.join(" · "))
+}
+
+impl App {
+    /// Paints a band's separator and records its geometry (for the alignment test).
+    fn band(
+        &mut self,
+        ui: &egui::Ui,
+        name: &'static str,
+        panel: &egui::Rect,
+        content: egui::Rect,
+        vertical: bool,
+    ) {
+        gloss(ui, *panel, vertical);
+        self.bands.push(Band {
+            name,
+            panel: *panel,
+            content,
+        });
+    }
 }
 
 fn clock(d: Duration) -> String {
@@ -300,6 +327,8 @@ impl App {
             zoom: 1.0,
             zoom_dirty: false,
             last_alert_toast: 0,
+            bands: Vec::new(),
+            root_rect: egui::Rect::NOTHING,
             toasts_flag: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             glass_kind: crate::backdrop::Kind::None,
             glass_done: true,
@@ -1245,11 +1274,17 @@ impl App {
     #[allow(clippy::too_many_lines)]
     fn layout(&mut self, ui: &mut egui::Ui, now: i64) {
         let shared = Arc::clone(&self.engine.shared);
+        self.bands.clear();
+        self.root_rect = ui.max_rect();
+        let mut content = egui::Rect::NOTHING;
         let r = egui::Panel::top("targets")
             .frame(card(P.raised, theme::BAR_PAD_X, theme::BAR_PAD_Y))
             .show_separator_line(false)
-            .show(ui, |ui| self.target_bar(ui));
-        gloss(ui, r.response.rect);
+            .show(ui, |ui| {
+                self.target_bar(ui);
+                content = ui.min_rect();
+            });
+        self.band(ui, "targets", &r.response.rect, content, false);
         {
             let g = lock(&shared);
             self.strip.alert_marks.clear();
@@ -1268,19 +1303,26 @@ impl App {
             .show(ui, |ui| {
                 strip_out = self
                     .strip
-                    .show(ui, &shared, now, self.engine.strip_pending_secs())
+                    .show(ui, &shared, now, self.engine.strip_pending_secs());
+                content = ui.min_rect();
             });
-        gloss(ui, r.response.rect);
+        self.band(ui, "strip", &r.response.rect, content, false);
         let r = egui::Panel::top("filters")
             .frame(card(P.raised, theme::BAR_PAD_X, theme::BAR_PAD_Y))
             .show_separator_line(false)
-            .show(ui, |ui| self.filter_row(ui));
-        gloss(ui, r.response.rect);
+            .show(ui, |ui| {
+                self.filter_row(ui);
+                content = ui.min_rect();
+            });
+        self.band(ui, "filters", &r.response.rect, content, false);
         let r = egui::Panel::bottom("status")
             .frame(card(P.raised, 0, 2))
             .show_separator_line(false)
-            .show(ui, |ui| self.status_bar(ui));
-        gloss(ui, r.response.rect);
+            .show(ui, |ui| {
+                self.status_bar(ui);
+                content = ui.min_rect();
+            });
+        self.band(ui, "status", &r.response.rect, content, false);
         if self.details_open {
             let r = egui::Panel::right("details")
                 .frame(card(P.raised, 14, 12))
@@ -1288,7 +1330,7 @@ impl App {
                 .default_size(400.0)
                 .size_range(260.0..=900.0)
                 .show(ui, |ui| self.details(ui));
-            gloss(ui, r.response.rect);
+            self.band(ui, "details", &r.response.rect, r.response.rect, true);
         }
         if !self.snap.rules.is_empty() {
             egui::Panel::top("chips")
@@ -1299,7 +1341,7 @@ impl App {
         let mut table_out = crate::table::TableOut::default();
         let mut acts: Vec<Act> = Vec::new();
         let central = egui::CentralPanel::default()
-            .frame(card(P.base, 4, 4))
+            .frame(card(P.base, 0, 2))
             .show(ui, |ui| {
                 if self.empty_state(ui) {
                     table_out.at_bottom = true;
@@ -1316,7 +1358,13 @@ impl App {
                             rowmenu::row_menu(ui, r, cell, sel, &mctx, &mut acts)
                         })
             });
-        gloss(ui, central.response.rect);
+        self.band(
+            ui,
+            "table",
+            &central.response.rect,
+            central.response.rect,
+            false,
+        );
         if !acts.is_empty() {
             let ctx = ui.ctx().clone();
             self.apply(&ctx, acts);
@@ -1654,6 +1702,59 @@ mod layout_tests {
             }
         }
         out
+    }
+
+    /// Every band spans the whole window (equal, zero side insets) and its content sits with the
+    /// same padding on the left and on the right (within 1 px), at several widths and scales.
+    #[test]
+    fn bands_are_flush_and_symmetric_at_every_width_and_scale() {
+        for scale in [1.0f32, 1.25, 1.5, 2.0] {
+            for width in [800.0f32, 1024.0, 1280.0, 1600.0, 1920.0] {
+                for (demo, paused) in [(false, false), (true, true)] {
+                    let mut harness = Harness::builder()
+                        .with_size(egui::vec2(width, 500.0))
+                        .with_pixels_per_point(scale)
+                        .build_ui_state(
+                            |ui, app: &mut App| {
+                                theme::apply(ui.ctx());
+                                app.layout(ui, now_filetime());
+                            },
+                            test_app(demo, paused),
+                        );
+                    harness.run();
+                    let tol = 1.0 / scale + 0.01;
+                    // The area the app owns (the host's own padding, if any, is not ours).
+                    let screen = harness.state().root_rect;
+                    let bands = harness.state().bands.clone();
+                    assert!(bands.len() >= 4, "bands recorded: {bands:?}");
+                    for b in &bands {
+                        if b.name == "details" {
+                            continue; // the drawer is flush on the right only
+                        }
+                        let (l, r) = (
+                            b.panel.left() - screen.left(),
+                            screen.right() - b.panel.right(),
+                        );
+                        assert!(
+                            l.abs() <= tol && r.abs() <= tol && (l - r).abs() <= tol,
+                            "{} at width {width} scale {scale}: left gap {l}, right gap {r}",
+                            b.name
+                        );
+                        if matches!(b.name, "targets" | "strip" | "filters" | "status") {
+                            let (cl, cr) = (
+                                b.content.left() - b.panel.left(),
+                                b.panel.right() - b.content.right(),
+                            );
+                            assert!(
+                                (cl - cr).abs() <= tol,
+                                "{} content padding at width {width} scale {scale}: left {cl}, right {cr}",
+                                b.name
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

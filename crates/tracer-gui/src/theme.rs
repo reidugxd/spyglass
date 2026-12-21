@@ -181,6 +181,11 @@ pub fn surface(c: Color32) -> Color32 {
 }
 
 /// The 1 px light rim of a glass surface (top highlight) and its darker bottom edge.
+/// The 1 px separator between bands: white at about 8 %.
+pub fn hairline() -> Color32 {
+    Color32::from_white_alpha(20)
+}
+
 pub fn rim() -> Color32 {
     Color32::from_white_alpha(30)
 }

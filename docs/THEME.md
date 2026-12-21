@@ -11,9 +11,13 @@ Source of truth: `crates/tracer-gui/src/theme.rs` (data + tests). System backdro
 - **L0** the window itself: the frosted desktop. Default **Strong**: acrylic blur with our own low tint (navy at 34 %) through
   `SetWindowCompositionAttribute(ACCENT_ENABLE_ACRYLICBLURBEHIND)`. It is UNDOCUMENTED (see Risks). Documented alternatives: Acrylic
   (`DWMSBT_TRANSIENTWINDOW`), Mica (`DWMSBT_MAINWINDOW`), Off (solid navy). No body text sits directly on L0.
-- **L1** cards (toolbar, strip, filters, table, drawer, status): `CARD_TINT` navy at alpha 160 (table backing 150), 10 px radius, a 1 px
-  white hairline (12 %), a faint sheen fading out below the top edge, and an 8 px gap between cards through which the frost shows.
-- **L2** floating layers (windows, menus, toasts): navy at alpha 230, 12 px radius, hairline, soft shadow.
+- **L1** bands (toolbar, strip, filters, table, drawer, status): `CARD_TINT` navy at alpha 160 (table backing 150). Bands span the
+  full window width, flush with both edges (no gutters, no rounding) and are separated by a 1 px white hairline (~8 %) with a faint
+  sheen below it. The frost shows through the translucent bands. (A first card-style attempt with 8 px gutters read as misaligned.)
+  Left/right padding is identical: the table's scrollbar now floats instead of reserving a column; a test checks every band's left and
+  right inset and content padding (+-1 px) at 5 widths and 4 scales. Note: a Windows 11 window has an invisible 8 px border on the
+  left, right and bottom, which is why a picture of the window rectangle shows 8 px at each side.
+- **L2** floating layers (windows, menus, toasts, the empty-state card): navy at alpha 230, 12 px radius, hairline, soft shadow; only these stay rounded and inset.
 - The thermal strip stays vivid (it is the light behind the glass). Toggles and the active segmented control get a soft accent glow
   (a wide faint ring plus a tight bright one).
 - With glass off the same layout is the old flat navy (no gaps, no rounding).
