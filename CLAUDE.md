@@ -119,11 +119,11 @@ spyglass/
 │   │            session.rs (Session, stop_session_by_name, event-id filter)
 │   │            consumer.rs (OpenTrace/ProcessTrace thread, callback, Counters, EventStream)
 │   │            trace.rs (LiveTrace: ordered shutdown) console.rs (Ctrl+C handler)
-│   │            record.rs (OwnedEvent) tdh.rs (schema cache + decoder) time.rs (FILETIME -> RFC 3339)
+│   │            handles.rs (names of already-open keys/files) record.rs (OwnedEvent) tdh.rs (schema cache + decoder) time.rs (FILETIME -> RFC 3339)
 │   │            provider.rs (GUIDs, keywords, id filters) winutil.rs (snapshot, NT->DOS paths)
 │   ├── tracer-engine/         # normalization, correlation, filtering (no FFI)
 │   │   ├── src/ model.rs filter.rs pipeline.rs (Worker, run)
-│   │   │        state/{capped,process,file,registry}.rs   # bounded tables, tombstones
+│   │   │        state/{capped,process,file,registry,net,modules}.rs   # bounded tables, tombstones
 │   │   │        normalize/{process,file,registry,status}.rs
 │   │   └── tests/ pipeline_e2e file_e2e registry_e2e prefilter_e2e (real TDH, no admin)
 │   │              decode_ceiling (#[ignore], synthetic release ceiling)
@@ -324,12 +324,11 @@ spyglass [OPTIONS]
   -d, --duration <SECS>      stop automatically
       --alerts, --alerts-only  behavior alerts as {"kind":"alert"} lines (alone with --alerts-only)
       --stats                counters at exit: ETW lost, queue peak, decode us/event, tables, memory
+      --rundown              name already-open keys/files without --proc too (with --proc it always runs)
       --cleanup              stop leftover Spyglass-Trace-<pid> sessions of dead processes, report, exit 0 (also when none)
       --tui                  live terminal view (needs a TTY; conflicts with --json/--raw/--output), see README
-  hidden: --rundown (name already-open objects without --proc; with --proc it always runs), --tui-store <MB>, --debug-stall <SECS>, --debug-panic, --file-filter <full|no-status|none>, --channel-capacity <MB>, --stop-file <FILE>, --reg-data
+  hidden: --tui-store <MB>, --debug-stall <SECS>, --debug-panic, --file-filter <full|no-status|none>, --channel-capacity <MB>, --stop-file <FILE>, --reg-data
 ```
-
-A filter expression language is post-MVP.
 
 - Exit codes: 0 ok, 1 error (also when the session is stopped by someone else), 2 not elevated, 101 panic.
 - Closing stdout (`| head`, jq exits) is detected on write and turns into a normal shutdown with exit 0.
@@ -543,20 +542,16 @@ Gate for items touching `etw-core` or the pipeline: live `--ignored` test + 0-dr
 - [x] 1. "Check an app" keeps its app and duration across the elevated relaunch.
 - [x] 2. Rows that raised an alert are marked in the table.
 - [x] 3. Filter expression (`--filter`, GUI search): one parser, no dependency, bad expression fails before the session.
-- [x] 4. Registry and file rundown (`etw-core/handles.rs`, `State::seed_open_objects`, `tracer-capture`): live test and stress passed, `KeyObject`/`FileObject` = handle object address. ON when a process is selected; off otherwise (+362 ms and a hung name query in 4 of 5 starts), hidden `--rundown` forces it. Limit: targets added during a capture are not seeded.
+- [x] 4. Registry and file rundown (`etw-core/handles.rs`, `State::seed_open_objects`, `tracer-capture`): live test and stress passed, `KeyObject`/`FileObject` = handle object address. ON when a process is selected; off otherwise (+362 ms and a hung name query in 4 of 5 starts), hidden `--rundown` forces it. Limit: targets added during a capture are not seeded. OWNER: try it in the GUI with a chosen program.
 - [x] 5. Stack traces (`--stacks`, CLI only; file + reg events; `state/modules.rs` names frames): live test and stress passed (queue budget at least 128 MB with stacks). LIMIT: Read/Write (and some SetValue) carry no user stack; joining the separate half is backlog (ETW-NOTES "Stack traces").
 - [x] 6. Installer: `installer/package.ps1` (zip) + `install.ps1` (Program Files, per machine; tried into scratch folders, not installed for real). No MSI (no WiX here) and no winget (private repo).
 
-**Post-MVP backlog (priority order):**
-1. **Registry key rundown** (top priority): name keys that were opened before the trace started, so opens
-   relative to them stop being `unresolved`.
-2. File rundown (files opened before tracing).
+**Post-MVP backlog (priority order):** (rundown, filter language and stack traces were done in M9; Kernel-Network in M8)
+1. Join the Read/Write user stacks to their events by match id (ETW-NOTES "Stack traces").
+2. Seed the rundown for programs added during a capture.
 3. Opt-in "read the current value after SetValue" mode for registry data, clearly labeled as racy (the value may
    change between the event and the read).
-4. Kernel-Network.
-5. Filter expression language.
-6. Stack traces via `ENABLE_TRACE_PARAMETERS` + stack extended data.
-7. Parquet sink; reusing `etw-core` for the DPC/ISR latency analyzer. (The GUI is milestone M7.)
+4. Parquet sink; reusing `etw-core` for the DPC/ISR latency analyzer.
 
 ## 8. Skills to use (if the `rust-cli-skills` plugin is available)
 

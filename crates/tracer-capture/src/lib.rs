@@ -54,7 +54,7 @@ pub fn is_stale(name: &str, own_pid: u32, alive: impl Fn(u32) -> bool) -> bool {
 }
 /// Default queue budget in MB (see `etw_core::queue`).
 pub const DEFAULT_QUEUE_MB: usize = 32;
-/// Smallest queue budget with `stacks`: the frames make events bigger, and bursts that fit in
+/// Default queue budget with `stacks` (an explicit other budget is kept): the frames make events bigger, and bursts that fit in
 /// 32 MB without them peak near 47 MB with them (BENCHMARKS 33). A cap, not an allocation.
 const STACKS_QUEUE_MB: usize = 128;
 
@@ -267,9 +267,11 @@ impl<T: Send + 'static> Capture<T> {
         }
         // Every enabled provider is forwarded to the decode thread.
         let forward: Vec<GUID> = providers.iter().map(|p| p.guid).collect();
-        let queue_mb = cfg
-            .queue_mb
-            .max(if cfg.stacks { STACKS_QUEUE_MB } else { 0 });
+        let queue_mb = if cfg.stacks && cfg.queue_mb == DEFAULT_QUEUE_MB {
+            STACKS_QUEUE_MB
+        } else {
+            cfg.queue_mb
+        };
         let stream = EventStream {
             budget_bytes: queue_mb.saturating_mul(1024 * 1024),
             forward,
@@ -313,19 +315,26 @@ impl<T: Send + 'static> Capture<T> {
         if keys || files {
             let mut scope = ProcessScope::new(cfg.procs.clone(), cfg.children);
             scope.seed(&state.processes);
-            let taken = now_filetime();
-            let found = open_objects(
-                |pid| {
-                    let name = state.processes.lookup(pid).map(|p| &*p.name);
-                    scope.selects(pid, name)
-                },
-                keys,
-                files,
-                RUNDOWN_LIMIT,
-                RUNDOWN_BUDGET,
-            );
-            (named, stuck) = (found.objects.len(), found.stuck);
-            state.seed_open_objects(found.objects, taken);
+            // A program that is not running yet has nothing open: skip the handle scan.
+            if state
+                .processes
+                .iter()
+                .any(|p| scope.selects(p.pid, Some(&p.name)))
+            {
+                let taken = now_filetime();
+                let found = open_objects(
+                    |pid| {
+                        let name = state.processes.lookup(pid).map(|p| &*p.name);
+                        scope.selects(pid, name)
+                    },
+                    keys,
+                    files,
+                    RUNDOWN_LIMIT,
+                    RUNDOWN_BUDGET,
+                );
+                (named, stuck) = (found.objects.len(), found.stuck);
+                state.seed_open_objects(found.objects, taken);
+            }
         }
         let rundown_done = started.elapsed();
         tracing::debug!(

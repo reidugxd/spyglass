@@ -73,7 +73,7 @@ struct Cli {
     stacks: bool,
 
     /// Name already-open keys and files even without --proc (slower start; see README)
-    #[arg(long, hide = true)]
+    #[arg(long)]
     rundown: bool,
 
     /// Show only matching events, e.g. "op:write|delete path:appdata -p:chrome" (terms: p: path: op: k:

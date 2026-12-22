@@ -813,18 +813,20 @@ Readability on real pixels (`bench/glass-rig.ps1` + `bench/glass-contrast.py`, b
 
 The session is live before the rundown starts, so events queue up and none is missed; the first event reaches the output after 1-2 s with or without it (flush timer). A hung query leaves a duplicate of another program's handle open until Spyglass exits, which is why the rundown is off without a selection.
 
-**Registry stress** (`bench.ps1 -Sections stress [-SpyArgs ...]`, 2 runs per variant, final binary; summaries `bench/results/2026-12-22/summary-stress-{031705,031754,031842}.md`):
+**Registry stress** (`bench.ps1 -Sections stress [-SpyArgs ...]`, 2 runs per variant, final binary; summaries `bench/results/2026-12-22/summary-stress-{033026,033113,033159}.md`):
 
 | arguments | variant | events/s | decode us/event | peak queue MB | peak RAM MB | channel drops | ETW lost |
 |---|---|---|---|---|---|---|---|
-| none | `-p __none__` | 38.4k-46.4k | 0.39-0.53 | 3.5-4.5 | 29-33 | 0 | 0 |
-| none | prints everything | 34.5k-34.7k | 3.8-4.3 | 7-13 | 20-26 | 0 | 0 |
-| `--rundown` | `-p __none__` | 38.2k-40.8k | 0.32-0.39 | 2-4 | 28-29 | 0 | 0 |
-| `--rundown` | prints everything | 30.6k-31.2k | 4.6-4.7 | 8-14 | 31 | 0 | 0 |
-| `--stacks` | `-p __none__` | 24.9k-29.0k | 0.40-0.42 | 1-2 | 32-34 | 0 | 0 |
-| `--stacks` | prints everything | 25.1k-34.3k | 12.8-14.7 | 16-18 | 37-38 | 0 | 0 |
+| none | `-p __none__` | 56.9k-65.1k | 0.23-0.24 | 7-9 | 28-29 | 0 | 0 |
+| none | prints everything | 61.9k-62.2k | 2.6-2.7 | 24-25 | 37-42 | 0 | 0 |
+| `--rundown` | `-p __none__` | 52.1k-67.4k | 0.26 | 9 | 27-31 | 0 | 0 |
+| `--rundown` | prints everything | 62.2k-62.4k | 2.8-3.0 | 19-25 | 37-41 | 0 | 0 |
+| `--stacks` | `-p __none__` | 39.5k-47.5k | 0.33 | 1.4 | 62-63 | 0 | 0 |
+| `--stacks` | prints everything | 43.7k-44.8k | 10.7-11.3 | 32-38 | 62-64 | 0 | 0 |
 
-The load generator was slower in these last runs than earlier the same day, so two earlier `--stacks` runs with the same queue code at a higher rate count too (`summary-stress-030836.md`, `-030924.md`: 40.9k-49.7k events/s, queue peak up to 36.9 MB, peak RAM 57-71 MB, 0 drops).
+A set taken an hour earlier on a busier machine (`-031705`, `-031754`, `-031842`: 25k-46k events/s, base 3.8-4.3 us/event) also had 0 drops and 0 ETW lost. The load loop itself runs slower with `--stacks` on.
+
+A program that is not running yet (`-p <name>` before launching it) skips the handle scan: rundown adds 0.1 ms.
 
 **`--stacks` failed first, and what fixed it** ("prints everything", 39k-53k events/s):
 

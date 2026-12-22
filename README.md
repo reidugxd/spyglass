@@ -141,7 +141,7 @@ of what a program touches. Numbers for Spyglass are in `docs/BENCHMARKS.md` (one
 - **ETW latency and ordering.** ETW delivers events in batches (flush timer 1 s; the first event arrives about 1-2 s after start) and can
   deliver events from different CPU buffers out of order. File creates are completed when their `OperationEnd` arrives (or after 5 s with
   `status: null`), so the stream is NOT strictly ordered by `ts`: sort if you need an order.
-- **Objects opened before the trace.** With `--proc` (or a chosen program in the window), Spyglass first reads which keys and files that program already
+- **Objects opened before the trace.** With `--proc` (the window takes the same path for a chosen program, not yet tried there), Spyglass first reads which keys and files that program already
   has open and names them (about 0.1 s more at start). Without a selection this is off: it takes about 0.4 s for some 20,000 names, and a name query
   often hangs, which leaves a copy of another program's handle open until Spyglass exits. `--rundown` turns it on anyway. Not covered: programs added
   while recording, registry base keys opened by another process, and whatever the snapshot cannot name. Those events show `unresolved: true` with the raw

@@ -17,6 +17,7 @@ pub struct OwnedEvent {
 }
 
 /// Lowest 64-bit kernel address. Kernel frames cannot be named here and only fill the queue.
+/// shortcut: every consumer loses them; make it a session option when a DPC/ISR analyzer needs them.
 const KERNEL_SPACE: u64 = 0xFFFF_0000_0000_0000;
 
 /// The stack among an event's extended data: an 8-byte match id, then the addresses.
