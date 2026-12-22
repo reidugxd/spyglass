@@ -7,6 +7,7 @@
 //! A child PowerShell holds a key under `HKCU\Software\SpyglassTest` and a file in %TEMP% open,
 //! waits for the trace, then uses both. Everything it creates is removed again.
 
+use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -113,11 +114,21 @@ fn keys_and_files_opened_before_the_trace_are_named() {
 #[test]
 #[ignore = "needs an elevated terminal"]
 fn file_events_carry_named_stack_frames() {
+    let file = std::env::temp_dir().join(format!("spyglass-stack-{}.txt", std::process::id()));
+    // Started before the trace and selected by PID: the ProcessStart of a child of this test is
+    // logged under our own PID, which the capture drops.
+    let script = format!("ping -n 4 127.0.0.1 >nul & echo x> \"{}\"", file.display());
+    let mut child = Command::new("cmd")
+        .raw_arg(format!("/c {script}"))
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+
     let events = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&events);
     let cfg = CaptureConfig {
         ops: vec![OpKind::Proc, OpKind::File],
-        procs: ProcFilter::new(&["cmd.exe"]),
+        procs: ProcFilter::new(&[child.id().to_string()]),
         stacks: true,
         ..CaptureConfig::default()
     };
@@ -125,11 +136,7 @@ fn file_events_carry_named_stack_frames() {
         (Box::new(Collect(sink)) as Box<dyn Sink>, ())
     })
     .expect("start (elevated?)");
-    let file = std::env::temp_dir().join(format!("spyglass-stack-{}.txt", std::process::id()));
-    Command::new("cmd")
-        .args(["/c", &format!("echo x > {}", file.display())])
-        .status()
-        .unwrap();
+    child.wait().unwrap();
     std::thread::sleep(Duration::from_secs(3));
     capture.stop().unwrap();
     let _ = std::fs::remove_file(&file);
@@ -141,11 +148,11 @@ fn file_events_carry_named_stack_frames() {
         .map(ToString::to_string)
         .collect();
     println!("{} of {} events have a stack", stacks.len(), events.len());
-    println!("first: {:?}", stacks.first());
     assert!(
         stacks
             .iter()
-            .any(|s| s.to_ascii_lowercase().contains("ntdll.dll+")),
-        "no ntdll frame"
+            .any(|s| s.to_ascii_lowercase().contains("cmd.exe+")),
+        "no frame of the program itself: {:?}",
+        stacks.first()
     );
 }

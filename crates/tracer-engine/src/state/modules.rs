@@ -89,6 +89,12 @@ impl Modules {
             .filter_map(Value::as_u64)
             .filter(|a| *a < KERNEL_SPACE)
             .collect();
+        // Only kernel frames (reads and writes: ETW sends their user stack separately): say
+        // nothing rather than an empty stack.
+        if frames.is_empty() {
+            e.detail.remove("stack");
+            return;
+        }
         let pid = e.pid;
         let known = |m: &Self, a: u64| m.processes.get(&pid).and_then(|l| l.describe(a));
         if frames.iter().any(|a| known(self, *a).is_none()) {
@@ -145,5 +151,9 @@ mod tests {
         );
         m.name_stack(&mut e);
         assert_eq!(e.detail["stack"], json!(["a.dll+0x10", "0x2000"]));
+        e.detail
+            .insert("stack".into(), json!([0xFFFF_F800_0000_0000u64]));
+        m.name_stack(&mut e);
+        assert!(!e.detail.contains_key("stack"));
     }
 }
