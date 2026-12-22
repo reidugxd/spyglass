@@ -67,6 +67,11 @@ struct Cli {
     #[arg(long, value_name = "SUBSTR")]
     path: Option<String>,
 
+    /// Show only matching events, e.g. "op:write|delete path:appdata -p:chrome" (terms: p: path: op: k:
+    /// !fail; a|b is either, -term excludes). Alerts still see every captured event
+    #[arg(long, value_name = "EXPR", conflicts_with_all = ["tui", "raw", "cleanup"])]
+    filter: Option<String>,
+
     /// Which providers to trace; a provider is enabled in the ETW session only if its op is listed
     /// (Kernel-Process is always on: its Start events name the processes of file/registry events).
     #[arg(short, long, value_delimiter = ',', default_values = ["proc", "image", "file", "reg"])]
@@ -262,6 +267,10 @@ fn run_cli() -> Result<ExitCode> {
         return run_cleanup();
     }
 
+    // Checked before anything starts: a typo must not become a capture that shows the wrong thing.
+    if let Some(expr) = &cli.filter {
+        tracer_view::filter::check_query(expr).map_err(|e| anyhow::anyhow!("--filter: {e}"))?;
+    }
     if !elevation::is_elevated()? {
         eprintln!(
             "Spyglass needs an elevated (Administrator) terminal to start kernel ETW providers"
@@ -339,6 +348,7 @@ fn run_cli() -> Result<ExitCode> {
         measure_lag: cli.lag,
     };
     let raw = cli.raw;
+    let filter = cli.filter.clone();
     let want_stats = cli.stats;
     let view_for_decode = view.clone();
     let gauge = Arc::clone(&queue_gauge);
@@ -371,7 +381,7 @@ fn run_cli() -> Result<ExitCode> {
         let (sink, hidden, failed): (Box<dyn Sink>, Arc<AtomicU64>, Arc<AtomicBool>) =
             match view_for_decode {
                 Some(v) => (Box::new(ViewSink::new(v)), Arc::default(), Arc::default()),
-                None => make_sink(out_file, format, style, raw, alert_mode),
+                None => make_sink(out_file, format, style, raw, alert_mode, filter.as_deref()),
             };
         (sink, (hidden, failed))
     })?;
@@ -494,15 +504,20 @@ fn make_sink(
     style: Style,
     raw: bool,
     alerts: Option<bool>,
+    filter: Option<&str>,
 ) -> (Box<dyn Sink>, Arc<AtomicU64>, Arc<AtomicBool>) {
     match file {
         Some(f) => {
-            let s = StdoutSink::new(f, Format::Json, Style::default(), raw).with_alerts(alerts);
+            let s = StdoutSink::new(f, Format::Json, Style::default(), raw)
+                .with_alerts(alerts)
+                .with_filter(filter);
             let (hidden, failed) = (s.hidden_counter(), s.failed_flag());
             (Box::new(s), hidden, failed)
         }
         None => {
-            let s = StdoutSink::stdout(format, style, raw).with_alerts(alerts);
+            let s = StdoutSink::stdout(format, style, raw)
+                .with_alerts(alerts)
+                .with_filter(filter);
             let (hidden, failed) = (s.hidden_counter(), s.failed_flag());
             (Box::new(s), hidden, failed)
         }

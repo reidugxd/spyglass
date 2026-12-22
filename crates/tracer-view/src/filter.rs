@@ -2,8 +2,10 @@
 //! only thing the renderers edit: toggles from hotkeys plus a one-line query.
 //!
 //! Query syntax (space separated, all terms must match, except that several `p:` terms are
-//! alternatives): `p:NAME` process name substring or exact PID, `path:TEXT` (or a bare word) path substring, `k:file|reg|proc|image` kind, `op:Write`
-//! operation, `!fail` failures only. Matching is ASCII case-insensitive.
+//! alternatives): `p:NAME` process name substring or exact PID, `path:TEXT` (or a bare word) path substring,
+//! `k:file|reg|proc|image|net` kind, `op:Write` operation, `!fail` failures only. `a|b` inside a value means
+//! either (`op:write|delete`), a leading `-` excludes (`-path:temp`), double quotes group words.
+//! Matching is ASCII case-insensitive.
 
 use crate::packed::EventView;
 use crate::style::is_ok_open_key;
@@ -97,6 +99,8 @@ pub struct ViewFilter {
     pub hide_unresolved: bool,
     /// Include / exclude / highlight rules and the time range (the chips of the window).
     pub rules: crate::rules::RuleSet,
+    /// The `-term` parts of the query, each as a filter of its own: a row matching one is hidden.
+    not: Vec<ViewFilter>,
 }
 
 impl Default for ViewFilter {
@@ -115,6 +119,7 @@ impl Default for ViewFilter {
             show_paging: true,
             hide_unresolved: false,
             rules: Default::default(),
+            not: Vec::new(),
         }
     }
 }
@@ -125,6 +130,7 @@ fn kind_from_word(w: &str) -> Option<Kind> {
         "image" | "img" | "dll" => Some(Kind::Image),
         "file" => Some(Kind::File),
         "reg" | "registry" => Some(Kind::Registry),
+        "net" | "network" => Some(Kind::Network),
         _ => None,
     }
 }
@@ -169,6 +175,51 @@ fn terms(text: &str) -> Vec<String> {
     out
 }
 
+/// The `a|b` alternatives of a value (empty ones are dropped: `a|` must not match everything).
+fn alternatives(v: &str) -> impl Iterator<Item = &str> {
+    v.split('|').filter(|a| !a.is_empty())
+}
+
+const OP_WORDS: &str = "start stop load unload create open read write delete rename link createkey \
+                        openkey deletekey setvalue deletevalue connect accept send recv";
+
+/// Rejects what `set_query` would silently ignore or read as a path: the command line must not run a
+/// capture with a filter that means something else than what was typed.
+pub fn check_query(text: &str) -> Result<(), String> {
+    if text.matches('"').count() % 2 == 1 {
+        return Err("unbalanced quote".to_owned());
+    }
+    for term in terms(text) {
+        let lower = term.to_ascii_lowercase();
+        let t = lower.strip_prefix('-').unwrap_or(&lower);
+        if t.is_empty() {
+            return Err("a lone '-' excludes nothing".to_owned());
+        }
+        let Some((key, value)) = t.split_once(':') else {
+            continue;
+        };
+        // `C:\x` and `p:\games` are paths on a drive, not terms.
+        if key.len() < 2 && key != "p" && key != "k" || value.starts_with(['\\', '/']) {
+            continue;
+        }
+        if !matches!(key, "p" | "path" | "op" | "k") {
+            return Err(format!("unknown term '{key}:' (use p:, path:, op: or k:)"));
+        }
+        if alternatives(value).next().is_none() {
+            return Err(format!("'{key}:' needs a value"));
+        }
+        for v in alternatives(value) {
+            if key == "k" && kind_from_word(v).is_none() {
+                return Err(format!("unknown kind '{v}' (file, reg, proc, image, net)"));
+            }
+            if key == "op" && !OP_WORDS.split_whitespace().any(|o| o == v) {
+                return Err(format!("unknown operation '{v}'"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Writes `name` as a `p:` term, quoted when it contains whitespace.
 pub fn proc_term(name: &str) -> String {
     if name.contains(char::is_whitespace) {
@@ -188,16 +239,26 @@ impl ViewFilter {
         self.ops.clear();
         self.query_kinds = None;
         self.query_failures = false;
+        self.not.clear();
         for term in terms(text) {
             let lower = term.to_ascii_lowercase();
-            if lower == "!fail" || lower == "!failed" {
+            if let Some(excluded) = lower.strip_prefix('-') {
+                if !excluded.is_empty() {
+                    let mut f = ViewFilter {
+                        show_ok_open_key: true,
+                        ..ViewFilter::default()
+                    };
+                    f.set_query(&format!("\"{excluded}\""));
+                    self.not.push(f);
+                }
+            } else if lower == "!fail" || lower == "!failed" {
                 self.query_failures = true;
             } else if let Some(v) = lower
                 .strip_prefix("p:")
                 .filter(|v| !v.starts_with(['\\', '/']))
             {
                 // `p:\games` is a path on drive P:, not a process term.
-                if !v.is_empty() {
+                for v in alternatives(v) {
                     self.proc_pids.push(v.parse::<u32>().ok());
                     self.procs.push(v.to_owned());
                 }
@@ -206,7 +267,7 @@ impl ViewFilter {
                     self.ops.push(v.to_owned());
                 }
             } else if let Some(v) = lower.strip_prefix("k:") {
-                if let Some(k) = kind_from_word(v) {
+                for k in alternatives(v).filter_map(kind_from_word) {
                     let set = self.query_kinds.get_or_insert(KindSet(0));
                     *set = KindSet(set.0 | KindSet::bit(k));
                 }
@@ -236,7 +297,10 @@ impl ViewFilter {
 
     fn all_in_path(&self, path: Option<&str>) -> bool {
         match path {
-            Some(x) => self.paths.iter().all(|p| contains_ci(x, p)),
+            Some(x) => self
+                .paths
+                .iter()
+                .all(|p| alternatives(p).any(|a| contains_ci(x, a))),
             None => false,
         }
     }
@@ -267,6 +331,10 @@ impl ViewFilter {
         if !self.rules.is_empty() && !self.rules.passes(e) {
             return false;
         }
+        // Without the memo: it belongs to this filter's own path terms.
+        if self.not.iter().any(|f| f.matches(e)) {
+            return false;
+        }
         if !self.procs.is_empty() {
             let mask = match (e.process_key(), memo.as_deref_mut()) {
                 (Some(k), Some(m)) if self.procs.len() <= 64 => *m
@@ -281,7 +349,7 @@ impl ViewFilter {
             }
         }
         for o in &self.ops {
-            if !e.op().as_str().eq_ignore_ascii_case(o) {
+            if !alternatives(o).any(|a| e.op().as_str().eq_ignore_ascii_case(a)) {
                 return false;
             }
         }
@@ -290,8 +358,9 @@ impl ViewFilter {
                 // Renames and links: each term may match either path.
                 Some(old) => {
                     for p in &self.paths {
-                        let in_path = e.path().is_some_and(|x| contains_ci(x, p));
-                        if !(in_path || contains_ci(old, p)) {
+                        if !alternatives(p).any(|a| {
+                            e.path().is_some_and(|x| contains_ci(x, a)) || contains_ci(old, a)
+                        }) {
                             return false;
                         }
                     }
@@ -324,6 +393,38 @@ mod tests {
     use super::*;
     use crate::style::tests::ev;
     use tracer_engine::model::Op;
+
+    #[test]
+    fn a_minus_excludes_and_a_pipe_means_either() {
+        let mut e = ev(Kind::File, Op::Write, r"C:\Temp\a.log", None);
+        e.process = Some("chrome.exe".into());
+        let q = |text: &str| {
+            let mut f = ViewFilter::default();
+            f.set_query(text);
+            f.matches(&e)
+        };
+        assert!(q("op:read|write k:reg|file p:chrome|edge"));
+        assert!(q(r"path:docs|temp -p:edge -op:delete"));
+        assert!(!q("-path:temp"));
+        assert!(!q("op:write -p:chrome"));
+        assert!(!q("op:read|delete"));
+        assert!(!q("path:docs|"));
+    }
+
+    #[test]
+    fn the_command_line_check_rejects_what_would_be_silently_ignored() {
+        for good in [
+            "",
+            "op:write -k:reg !fail",
+            r"C:\Temp p:\games",
+            "\"Program Files\"",
+        ] {
+            assert_eq!(check_query(good), Ok(()), "{good}");
+        }
+        for bad in ["proc:x", "op:wrote", "k:disk", "path:", "\"open", "-"] {
+            assert!(check_query(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn bare_words_match_the_path_case_insensitively() {

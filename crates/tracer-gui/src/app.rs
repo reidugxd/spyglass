@@ -910,7 +910,7 @@ impl App {
                         .desired_width(w)
                         .font(theme::mono_font()),
                 );
-                let edit = edit.on_hover_text("Search (Ctrl+F). Esc clears it.");
+                let edit = edit.on_hover_text("Search (Ctrl+F). Esc clears it.\nop:write|delete  p:chrome  k:reg  path:temp  -word excludes");
                 if std::mem::take(&mut self.focus_search) {
                     edit.request_focus();
                 }

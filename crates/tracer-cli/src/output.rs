@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tracer_engine::alerts::{Alert, AlertEngine};
 use tracer_engine::model::{Event, Kind, Op, SCHEMA_VERSION};
 use tracer_engine::pipeline::{Output, Sink};
+use tracer_view::filter::ViewFilter;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -40,6 +41,7 @@ pub struct StdoutSink<W: Write> {
     failed: Arc<AtomicBool>,
     /// `--alerts`: the rule engine, and whether only alerts are printed (`--alerts-only`).
     alerts: Option<(AlertEngine, bool)>,
+    filter: Option<ViewFilter>,
 }
 
 impl StdoutSink<anstream::AutoStream<io::Stdout>> {
@@ -59,6 +61,7 @@ impl<W: Write> StdoutSink<W> {
             hidden: Arc::new(AtomicU64::new(0)),
             failed: Arc::new(AtomicBool::new(false)),
             alerts: None,
+            filter: None,
         };
         if format == Format::Json && !raw {
             let header = format!(
@@ -71,6 +74,18 @@ impl<W: Write> StdoutSink<W> {
     }
 
     /// `Some(only)` turns on behavior alerts (`only` = print nothing but the alerts).
+    /// `--filter`: only matching events are written (already checked at startup).
+    pub fn with_filter(mut self, expr: Option<&str>) -> Self {
+        self.filter = expr.map(|x| {
+            // The CLI's own defaults: `--all` alone decides about successful key opens.
+            let mut f = ViewFilter::default();
+            f.show_ok_open_key = true;
+            f.set_query(x);
+            f
+        });
+        self
+    }
+
     pub fn with_alerts(mut self, mode: Option<bool>) -> Self {
         self.alerts = mode.map(|only| (AlertEngine::default(), only));
         self
@@ -258,6 +273,11 @@ impl<W: Write> Sink for StdoutSink<W> {
             }
         }
         if only {
+            return;
+        }
+        if let (Output::Event(e), Some(f)) = (&out, &self.filter)
+            && !f.matches(e)
+        {
             return;
         }
         let mut line = match (out, self.format) {

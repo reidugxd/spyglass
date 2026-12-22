@@ -538,7 +538,7 @@ Goal: flag behavior a normal program shouldn't do, in plain words. Suspicious do
 Gate for items touching `etw-core` or the pipeline: live `--ignored` test + 0-drop stress gate + `/code-review`, all needing an elevated terminal. Until they ran, say "written, not run live", never "done".
 - [x] 1. "Check an app" keeps its app and duration across the elevated relaunch.
 - [x] 2. Rows that raised an alert are marked in the table.
-- [ ] 3. Filter expression (`--filter`, GUI search): one parser, no dependency, bad expression fails before the session.
+- [x] 3. Filter expression (`--filter`, GUI search): one parser, no dependency, bad expression fails before the session.
 - [ ] 4. Registry and file rundown: names of keys/files opened before the trace (handle snapshot after the session is live; live events win; disk files only; never guess).
 - [ ] 5. Stack traces, opt-in, frames as module+offset, no symbol downloads.
 - [ ] 6. Installer (portable zip + MSI source; a winget entry is not possible while the repo is private).

@@ -20,6 +20,7 @@ cargo build --release
 .\target\release\spyglass.exe -p notepad.exe -o file --json | jq .      # JSONL (default when stdout is not a terminal)
 .\target\release\spyglass.exe -p cmd.exe --children -o proc,file        # also the child processes
 .\target\release\spyglass.exe -o file --path discord                    # only events whose path contains "discord"
+.\target\release\spyglass.exe --filter "op:write|delete path:appdata -p:chrome"   # see "Filter expressions"
 .\target\release\spyglass.exe -o reg,file --output trace.jsonl -d 60    # JSONL to a file for 60 s
 .\target\release\spyglass.exe --stats -d 10                             # counters at exit (events/s, drops, decode us/event, memory)
 .\target\release\spyglass.exe --alerts-only --json -o proc,image,file,reg,net   # behavior alerts only, as {"kind":"alert"} JSONL
@@ -33,6 +34,22 @@ cargo build --release
 - Exit codes: 0 ok, 1 error (also when the session is stopped by someone else, or an output write fails), 2 not elevated, 101 panic.
   Closing stdout (`| head`, `jq` exits) is a normal stop.
 - The ETW session (`Spyglass-Trace`) is always stopped on exit, Ctrl+C, console close and panic. `logman query -ets` shows nothing afterwards.
+
+## Filter expressions
+
+`--filter` on the command line and the search box of the window and of `--tui` take the same language. Terms are separated by spaces and all must match (several `p:` terms are alternatives).
+
+| Term | Matches |
+|---|---|
+| `p:chrome`, `p:1234` | process name contains, or exact PID |
+| `path:temp` or just `temp` | path contains |
+| `op:write` | operation (`read`, `write`, `delete`, `setvalue`, `connect`, ...) |
+| `k:reg` | kind: `file`, `reg`, `proc`, `image`, `net` |
+| `!fail` | failures only |
+| `a\|b` inside a value | either one: `op:write\|delete` |
+| `-` before a term | excludes it: `-path:temp` |
+
+Matching ignores ASCII case; quotes group words (`p:"My App.exe"`). The command line rejects a term it does not know before the capture starts. `--filter` narrows what is written, while `-p` and `--path` narrow what is processed; alerts see every captured event.
 
 ## Desktop window (`spyglass-gui`)
 
