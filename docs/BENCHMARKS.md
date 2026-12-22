@@ -798,3 +798,43 @@ with `--faux-bg` over a dark, a bright and a busy test wallpaper (`docs/screens/
 All gates hold (idle 0 %, p99 < 8 ms at 10k and 50k). Strong costs the most: +13 MB at idle (a transparent, alpha-blended surface) and a p99 of 5.0 ms at 50k events/s (max 9.0 ms), still under the gate. GPU/dwm.exe cost was NOT measured (the numbers are our process' frame CPU). Single runs per mode on a machine with ambient load: differences of 1 ms are within noise.
 
 Readability on real pixels (`bench/glass-rig.ps1` + `bench/glass-contrast.py`, bright and busy test wallpaper windows of ours behind a blurred Spyglass): all 16 region/colour pairs pass 4.5:1 for Strong. Findings of the diagnosis: the system backdrop was applied and the clear colour transparent from the start; the problem was opaque panel fills and flush panels. Windows draws Mica/Acrylic flat gray when the window is not active (Acrylic measured as constant 84,84,84), which Strong (accent policy) does not.
+
+## 33. M9: rundown and stacks, elevated gates (2026-12-22; Ryzen 9 3900XT, Windows 11 build 26300, release CLI)
+
+**Live tests:** `live_rundown` 2/2, `live_admin` 4/4, `live_files` 3/3, `live_registry` 3/3, `live_alerts` 2/2, `tracer-capture --ignored` 2/2; no `Spyglass-Trace*` session left. Negative control: with the rundown off the rundown test names neither the key nor the file, with it on it names both, so `KeyObject` / `FileObject` equal the handle's object address on this build.
+
+**Start cost of the rundown** (`spyglass [-p explorer.exe] [--rundown] --stats -d 2 --output x.jsonl`, 5 runs each, time added after the process snapshot):
+
+| selection | rundown | added, median (min-max) | names | runs with a hung name query |
+|---|---|---|---|---|
+| none | off (default) | 0 ms | 0 | 0 of 5 |
+| none | `--rundown` | 362 ms (314-378) | ~19,500 | 4 of 5 |
+| `-p explorer.exe` | default (on) | 117 ms (116-119) | ~1,190 | 0 of 5 |
+
+The session is live before the rundown starts, so events queue up and none is missed; the first event reaches the output after 1-2 s with or without it (flush timer). A hung query leaves a duplicate of another program's handle open until Spyglass exits, which is why the rundown is off without a selection.
+
+**Registry stress** (`bench.ps1 -Sections stress [-SpyArgs ...]`, 2 runs per variant, final binary; summaries `bench/results/2026-12-22/summary-stress-{031705,031754,031842}.md`):
+
+| arguments | variant | events/s | decode us/event | peak queue MB | peak RAM MB | channel drops | ETW lost |
+|---|---|---|---|---|---|---|---|
+| none | `-p __none__` | 38.4k-46.4k | 0.39-0.53 | 3.5-4.5 | 29-33 | 0 | 0 |
+| none | prints everything | 34.5k-34.7k | 3.8-4.3 | 7-13 | 20-26 | 0 | 0 |
+| `--rundown` | `-p __none__` | 38.2k-40.8k | 0.32-0.39 | 2-4 | 28-29 | 0 | 0 |
+| `--rundown` | prints everything | 30.6k-31.2k | 4.6-4.7 | 8-14 | 31 | 0 | 0 |
+| `--stacks` | `-p __none__` | 24.9k-29.0k | 0.40-0.42 | 1-2 | 32-34 | 0 | 0 |
+| `--stacks` | prints everything | 25.1k-34.3k | 12.8-14.7 | 16-18 | 37-38 | 0 | 0 |
+
+The load generator was slower in these last runs than earlier the same day, so two earlier `--stacks` runs with the same queue code at a higher rate count too (`summary-stress-030836.md`, `-030924.md`: 40.9k-49.7k events/s, queue peak up to 36.9 MB, peak RAM 57-71 MB, 0 drops).
+
+**`--stacks` failed first, and what fixed it** ("prints everything", 39k-53k events/s):
+
+| state | queue budget | channel drops (two runs) | peak queue MB |
+|---|---|---|---|
+| as written (`025843`) | 32 MB | 39,717 / 62,563 | 32 |
+| frames formatted once per event (`030039`) | 32 MB | 39,091 / 23,068 | 32 |
+| same, larger queue (`030341`) | 256 MB | 0 / 0 | 47 / 43 |
+| also kernel frames cut at copy (`030649`) | 32 MB | 20,395 / 83,937 | 32 |
+
+So the queue was too small in bytes for the bursts. With `--stacks` the budget is now at least 128 MB (a cap, not an allocation).
+
+**Not measured:** stacks or rundown under file load, the GUI with the rundown, a machine under other load.

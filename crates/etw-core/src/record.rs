@@ -12,9 +12,12 @@ use windows::core::GUID;
 pub struct OwnedEvent {
     pub header: EVENT_HEADER,
     pub user_data: Vec<u8>,
-    /// Return addresses, innermost first (kernel frames included).
+    /// User-mode return addresses, innermost first. `None` when there is no user frame.
     pub stack: Option<Box<[u64]>>,
 }
+
+/// Lowest 64-bit kernel address. Kernel frames cannot be named here and only fill the queue.
+const KERNEL_SPACE: u64 = 0xFFFF_0000_0000_0000;
 
 /// The stack among an event's extended data: an 8-byte match id, then the addresses.
 fn stack_of(rec: &EVENT_RECORD) -> Option<Box<[u64]>> {
@@ -37,16 +40,16 @@ fn stack_of(rec: &EVENT_RECORD) -> Option<Box<[u64]>> {
         let data = unsafe {
             std::slice::from_raw_parts(item.DataPtr as *const u8, usize::from(item.DataSize))
         };
-        return Some(
-            data[8..]
-                .chunks_exact(wide)
-                .map(|c| {
-                    let mut a = [0u8; 8];
-                    a[..wide].copy_from_slice(c);
-                    u64::from_le_bytes(a)
-                })
-                .collect(),
-        );
+        let user: Box<[u64]> = data[8..]
+            .chunks_exact(wide)
+            .map(|c| {
+                let mut a = [0u8; 8];
+                a[..wide].copy_from_slice(c);
+                u64::from_le_bytes(a)
+            })
+            .filter(|&a| a < KERNEL_SPACE)
+            .collect();
+        return (!user.is_empty()).then_some(user);
     }
     None
 }
@@ -209,7 +212,11 @@ mod tests {
             ..Default::default()
         };
         let owned = OwnedEvent::from_record(&rec);
-        assert_eq!(owned.stack.as_deref(), Some(&data[1..]));
+        assert_eq!(
+            owned.stack.as_deref(),
+            Some(&data[1..2]),
+            "kernel frame cut"
+        );
         assert!(owned.footprint() > OwnedEvent::footprint_for(0));
     }
 

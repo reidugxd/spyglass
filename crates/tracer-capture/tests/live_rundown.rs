@@ -62,7 +62,6 @@ fn keys_and_files_opened_before_the_trace_are_named() {
     let cfg = CaptureConfig {
         ops: vec![OpKind::Proc, OpKind::File, OpKind::Reg],
         procs: ProcFilter::new(&[child.id().to_string()]),
-        rundown: true,
         ..CaptureConfig::default()
     };
     let mut capture = Capture::start(cfg, Hooks::default(), move || {

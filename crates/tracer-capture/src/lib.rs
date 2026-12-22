@@ -54,6 +54,9 @@ pub fn is_stale(name: &str, own_pid: u32, alive: impl Fn(u32) -> bool) -> bool {
 }
 /// Default queue budget in MB (see `etw_core::queue`).
 pub const DEFAULT_QUEUE_MB: usize = 32;
+/// Smallest queue budget with `stacks`: the frames make events bigger, and bursts that fit in
+/// 32 MB without them peak near 47 MB with them (BENCHMARKS 33). A cap, not an allocation.
+const STACKS_QUEUE_MB: usize = 128;
 
 /// What to observe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,8 +139,9 @@ pub struct CaptureConfig {
     pub measure_lag: bool,
     /// Record the call stack of file and registry events (more data per event).
     pub stacks: bool,
-    /// Name the keys and files the watched processes already have open (handle snapshot). Off until
-    /// the live test has shown that the addresses match the events' object pointers.
+    /// Name the keys and files already open (handle snapshot) also when no process is selected.
+    /// With a selection it always runs. Without one it costs about 360 ms at start and a name
+    /// query usually hangs, keeping a duplicate of another program's handle (BENCHMARKS 33).
     pub rundown: bool,
 }
 
@@ -263,8 +267,11 @@ impl<T: Send + 'static> Capture<T> {
         }
         // Every enabled provider is forwarded to the decode thread.
         let forward: Vec<GUID> = providers.iter().map(|p| p.guid).collect();
+        let queue_mb = cfg
+            .queue_mb
+            .max(if cfg.stacks { STACKS_QUEUE_MB } else { 0 });
         let stream = EventStream {
-            budget_bytes: cfg.queue_mb.saturating_mul(1024 * 1024),
+            budget_bytes: queue_mb.saturating_mul(1024 * 1024),
             forward,
             exclude_pid: std::process::id(),
         };
@@ -298,7 +305,7 @@ impl<T: Send + 'static> Capture<T> {
 
         // Name what the watched processes already have open. The session is live, so anything that
         // changes from here on is in the queue and overrides what the snapshot says.
-        let wanted = cfg.rundown && !cfg.raw;
+        let wanted = (cfg.rundown || !cfg.procs.is_empty()) && !cfg.raw;
         let keys = wanted && ops.contains(&OpKind::Reg);
         let files = wanted && ops.contains(&OpKind::File);
         let (mut named, mut stuck) = (0, 0);

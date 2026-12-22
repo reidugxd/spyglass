@@ -41,7 +41,7 @@ cargo build --release
 
 ## Call stacks
 
-`--stacks` (JSON output only) adds `detail.stack` to file and registry events: the user-mode frames, innermost first, as `module.dll+0x1234`, or a bare address when no loaded module holds it. No symbol files are read or downloaded, so there are no function names. Kernel frames are left out. It costs more per event, so leave it off unless you need it.
+`--stacks` (JSON output only) adds `detail.stack` to file and registry events: the user-mode frames, innermost first, as `module.dll+0x1234`, or a bare address when no loaded module holds it. No symbol files are read or downloaded, so there are no function names. Kernel frames are left out. **Reads and writes usually have no stack** (Windows delivers their user frames separately, and Spyglass does not join them yet), and neither do some `SetValue` events; opens, creates, deletes and renames do. It costs much more per event (about 10-15 us of decoding against 3-5), so leave it off unless you need it.
 
 ## Filter expressions
 
@@ -130,7 +130,7 @@ nothing below about Procmon is a measurement; it is a description of design diff
 | file / registry coverage | a narrow set: open/create (with NTSTATUS), read, write, rename, delete; registry create/open/set/delete (no queries, no enumeration) | a much wider set of operations, with a result for each |
 | registry data | **not available on this Windows build** (the kernel supplies none through ETW); only value type and size | shows value data |
 | call stacks, network, thread profiling, boot logging | not implemented | yes |
-| objects opened before tracing | a file or key opened before the trace is not named by any later event: reported `unresolved` | names resolved by the driver |
+| objects opened before tracing | with `--proc`, the keys and files the program already had open are named from a handle snapshot; otherwise, or for anything it has no name for, reported `unresolved` | names resolved by the driver |
 
 Choose Procmon for deep interactive investigation; choose Spyglass when you want a scriptable, driverless, low-overhead stream
 of what a program touches. Numbers for Spyglass are in `docs/BENCHMARKS.md` (one machine, one workload shape).
@@ -141,8 +141,11 @@ of what a program touches. Numbers for Spyglass are in `docs/BENCHMARKS.md` (one
 - **ETW latency and ordering.** ETW delivers events in batches (flush timer 1 s; the first event arrives about 1-2 s after start) and can
   deliver events from different CPU buffers out of order. File creates are completed when their `OperationEnd` arrives (or after 5 s with
   `status: null`), so the stream is NOT strictly ordered by `ts`: sort if you need an order.
-- **Pre-existing objects are unresolved.** A file or registry key opened before the trace started is never named by a later event: such
-  events show `unresolved: true` with the raw object, never a guessed path. A rundown that would fix this is the top item of the post-MVP backlog.
+- **Objects opened before the trace.** With `--proc` (or a chosen program in the window), Spyglass first reads which keys and files that program already
+  has open and names them (about 0.1 s more at start). Without a selection this is off: it takes about 0.4 s for some 20,000 names, and a name query
+  often hangs, which leaves a copy of another program's handle open until Spyglass exits. `--rundown` turns it on anyway. Not covered: programs added
+  while recording, registry base keys opened by another process, and whatever the snapshot cannot name. Those events show `unresolved: true` with the raw
+  object, never a guessed path.
 - **No registry value data** on the Windows build this was developed on (also not at verbose level); a hidden `--reg-data` exists for builds
   that supply it and prints a warning here.
 - **Bursts beyond the queue budget** (32 MB of copied events in flight by default; hidden `--channel-capacity <MB>` raises it) are dropped and counted (`--stats`), never silently. In the measured

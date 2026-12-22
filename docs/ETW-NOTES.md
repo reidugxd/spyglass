@@ -390,4 +390,12 @@ Fields (v4 TCP send/recv): `PID size daddr saddr dport sport startime endtime se
 
 - Neither the Kernel-Registry nor the Kernel-File manifest (`wevtutil gp ... /ge /gm:true`) has a rundown event or keyword that would list open keys or files. Registry events 16-45 are hive performance events (keyword `0x4000000000000000`).
 - The approach written instead (`etw-core/handles.rs`): `NtQuerySystemInformation` class 64 gives every handle with its object address; names come from `NtQueryObject` on a duplicate. Verified without elevation on this machine: entry layout, object type numbers learned from our own handles, NT names of files. Object addresses are zero without `SeDebugPrivilege`.
-- NOT VERIFIED: that `KeyObject` / `FileObject` in the events equal those addresses. `tracer-capture/tests/live_rundown.rs` decides it.
+- VERIFIED elevated on build 26300 (2026-12-22): `KeyObject` and `FileObject` in the events equal those addresses (`tracer-capture/tests/live_rundown.rs`; with the rundown off the same test names nothing).
+- Without a process selection a name query usually hangs on some handle (4 of 5 starts), so the rundown runs by default only with `--proc` (BENCHMARKS 33).
+- Accepted, not tested: an event older than the snapshot that is delivered after the seed was applied could, only if the object address was reused in between, get or replace the seeded name. The window is ETW's delivery skew.
+
+## Stack traces (M9, verified 2026-12-22)
+
+- `EVENT_ENABLE_PROPERTY_STACK_TRACE` on Kernel-File and Kernel-Registry gives `EVENT_HEADER_EXT_TYPE_STACK_TRACE64` extended data: an 8-byte match id, then return addresses.
+- Create/Open, CreateKey, OpenKey, DeleteKey, Delete and Rename came with user frames. Read (15) and Write (16) came with kernel frames only and a non-zero match id (358 of 359 reads, 36 of 47 writes), so they get no `detail.stack`. SetValue got user frames only sometimes (1 of 3).
+- In the same run the session also received 63,608 events from Microsoft-Windows-Kernel-EventTracing `{B675EC37-BDB6-4648-BC92-F3FDC74D3CA2}` (opcode 24). Probably they carry the other half of those stacks; not decoded, not verified.

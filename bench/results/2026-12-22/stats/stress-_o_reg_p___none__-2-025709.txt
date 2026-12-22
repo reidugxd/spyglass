@@ -1,0 +1,45 @@
+spyglass: session 'Spyglass-Trace-5916' running (Ctrl+C to stop)
+startup (from main): session_ready=2.3 ms snapshot_done=49.3 ms rundown_done=49.3 ms named=0 first_event=2002.7 ms
+--- stats (10.1 s) ---
+Kernel-Process          12
+Kernel-File              0
+Kernel-Registry     680683
+other                    0
+total               680695  (67557 events/s)
+ETW lost: events=0 realtime_buffers=0 log_buffers=0
+channel: forwarded=680639 dropped=0 self-excluded=56 peak_queue=69073 peak_queue_mb=12.7
+decode: received=680639 skipped_prefilter=353027 fast_closes=327600 learned=0 decoded=12 no_schema=0 errors=0 undecoded_trailing=0 emitted=0 filtered_out=0 hidden_by_default=0 busy=0.16s (0.24 us/event)
+file: op_end_skipped=0 objects: added=0 closed=0 forgotten=0 | tables: objects=0 (peak 0) keys=0 tombstones=0 pending=0 interned=0 evictions=0
+filekey: lookups=0 by_object=0 by_key_fallback=0 unresolved_with_key=0 unresolved_no_key=0 | fallback_age(inserts since learned) <1k=0 <4k=0 <16k=0 >=16k=0 | key_inserts: name_create=0 learn=0 rename=0 | name_delete: hit=0 miss=0
+registry keys: added=0 closed=0 | tables: keys=0 (peak 0) tombstones=0 interned=0 evictions=0
+schema cache: hits=10 misses=2 failures=0
+drops by provider: process=0 file=0 registry=0 other=0
+containers at exit (len/cap, ESTIMATED bytes; a container never gives capacity back): total ~0.1 MB
+  processes              len=417      cap=448      ~0.08 MB
+  processes.current      len=417      cap=448      ~0.01 MB
+  file.objects           len=0        cap=0        ~0.00 MB
+  file.objects.order     len=0        cap=0        ~0.00 MB
+  file.keys              len=0        cap=0        ~0.00 MB
+  file.keys.order        len=0        cap=0        ~0.00 MB
+  file.tombstones        len=0        cap=0        ~0.00 MB
+  file.tombstones.order  len=0        cap=0        ~0.00 MB
+  file.interner          len=0        cap=0        ~0.00 MB
+  file.pending           len=0        cap=0        ~0.00 MB
+  file.pending.order     len=0        cap=0        ~0.00 MB
+  reg.keys               len=0        cap=0        ~0.00 MB
+  reg.keys.order         len=0        cap=0        ~0.00 MB
+  reg.tombstones         len=0        cap=0        ~0.00 MB
+  reg.tombstones.order   len=0        cap=0        ~0.00 MB
+  reg.interner           len=0        cap=0        ~0.00 MB
+  state.queue            len=0        cap=0        ~0.00 MB
+busiest second (events received, by event time): 2026-12-22T00:57:27.000000Z total=76822 process=2 file=0 registry=76820 other=0 distinct_pids=26
+  pid 2476 powershell.exe process=0 file=0 registry=45776 other=0
+  pid 3684 svchost.exe process=0 file=0 registry=16576 other=0
+  pid 31240 MoUsoCoreWorker.exe process=0 file=0 registry=12278 other=0
+  pid 2660 svchost.exe process=0 file=0 registry=444 other=0
+  pid 32088 svchost.exe process=0 file=0 registry=437 other=0
+memory: working_set=8.5 MB peak_working_set=32.2 MB private=3.1 MB (this process, at exit)
+heap compaction: runs=9 total=0.4 ms longest=0.13 ms
+process heap (OS view): allocated=0.2 MB committed=8.3 MB reserved=16.8 MB
+callback panics caught: 0
+

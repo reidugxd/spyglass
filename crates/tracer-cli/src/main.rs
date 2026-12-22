@@ -72,7 +72,7 @@ struct Cli {
     #[arg(long, conflicts_with_all = ["tui", "raw", "cleanup"])]
     stacks: bool,
 
-    /// Experimental: name keys and files already open when the trace starts (not verified live yet)
+    /// Name already-open keys and files even without --proc (slower start; see README)
     #[arg(long, hide = true)]
     rundown: bool,
 
