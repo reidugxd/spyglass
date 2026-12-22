@@ -72,6 +72,10 @@ struct Cli {
     #[arg(long, conflicts_with_all = ["tui", "raw", "cleanup"])]
     stacks: bool,
 
+    /// Experimental: name keys and files already open when the trace starts (not verified live yet)
+    #[arg(long, hide = true)]
+    rundown: bool,
+
     /// Show only matching events, e.g. "op:write|delete path:appdata -p:chrome" (terms: p: path: op: k:
     /// !fail; a|b is either, -term excludes). Alerts still see every captured event
     #[arg(long, value_name = "EXPR", conflicts_with_all = ["tui", "raw", "cleanup"])]
@@ -355,6 +359,7 @@ fn run_cli() -> Result<ExitCode> {
         flush_ms: cli.flush_ms.or(cli.tui.then_some(250)),
         measure_lag: cli.lag,
         stacks: cli.stacks,
+        rundown: cli.rundown,
     };
     let raw = cli.raw;
     let filter = cli.filter.clone();

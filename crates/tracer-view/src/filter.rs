@@ -203,7 +203,13 @@ pub fn check_query(text: &str) -> Result<(), String> {
             continue;
         }
         if !matches!(key, "p" | "path" | "op" | "k") {
-            return Err(format!("unknown term '{key}:' (use p:, path:, op: or k:)"));
+            // `host.example.com:443` is what a network path looks like, not a mistyped term.
+            if !key.bytes().all(|b| b.is_ascii_alphabetic()) {
+                continue;
+            }
+            return Err(format!(
+                "unknown term '{key}:' (use p:, path:, op: or k:; to search for this text, path:{t})"
+            ));
         }
         if alternatives(value).next().is_none() {
             return Err(format!("'{key}:' needs a value"));
@@ -249,7 +255,15 @@ impl ViewFilter {
                         ..ViewFilter::default()
                     };
                     f.set_query(&format!("\"{excluded}\""));
-                    self.not.push(f);
+                    // `-p:` half typed, or `-k:bogus`, narrows nothing: it would hide every row.
+                    let empty = f.procs.is_empty()
+                        && f.paths.is_empty()
+                        && f.ops.is_empty()
+                        && f.query_kinds.is_none()
+                        && !f.query_failures;
+                    if !empty {
+                        self.not.push(f);
+                    }
                 }
             } else if lower == "!fail" || lower == "!failed" {
                 self.query_failures = true;
@@ -409,6 +423,20 @@ mod tests {
         assert!(!q("op:write -p:chrome"));
         assert!(!q("op:read|delete"));
         assert!(!q("path:docs|"));
+    }
+
+    #[test]
+    fn network_rows_obey_kind_terms_and_empty_exclusions_hide_nothing() {
+        let e = ev(Kind::Network, Op::Send, "host.example.com:443", None);
+        let q = |text: &str| {
+            let mut f = ViewFilter::default();
+            f.set_query(text);
+            f.matches(&e)
+        };
+        assert!(!q("k:file"));
+        assert!(q("-k:file k:net"));
+        assert!(q("-p: -k:bogus -op: -path:"));
+        assert_eq!(check_query("host.example.com:443"), Ok(()));
     }
 
     #[test]

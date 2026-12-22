@@ -18,7 +18,7 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Security::{
     AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_DEBUG_NAME,
-    SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
+    SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_PRIVILEGES_ATTRIBUTES,
 };
 use windows::Win32::Storage::FileSystem::{FILE_TYPE_DISK, GetFileType};
 use windows::Win32::System::Registry::{
@@ -67,9 +67,17 @@ const STUCK: Duration = Duration::from_millis(100);
 /// Stuck threads are abandoned, not killed: only so many are tolerated.
 const MAX_STUCK: usize = 8;
 
+#[derive(Debug, Default)]
+pub struct OpenObjects {
+    pub objects: Vec<OpenObject>,
+    /// Name queries that hung. Each leaves a thread, and a duplicate of that one handle, behind
+    /// until the call returns: a side effect on the observed program, so it is reported.
+    pub stuck: usize,
+}
+
 /// Object addresses are zeroed by the kernel unless this is enabled (Windows 11 24H2 and later).
 /// An elevated token holds the privilege; without it the snapshot is simply empty.
-fn enable_debug_privilege() {
+fn set_debug_privilege(on: bool) {
     let mut token = HANDLE::default();
     // SAFETY: `token` receives a handle that is wrapped for closing below.
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &mut token) }
@@ -87,7 +95,11 @@ fn enable_debug_privilege() {
         PrivilegeCount: 1,
         Privileges: [LUID_AND_ATTRIBUTES {
             Luid: luid,
-            Attributes: SE_PRIVILEGE_ENABLED,
+            Attributes: if on {
+                SE_PRIVILEGE_ENABLED
+            } else {
+                TOKEN_PRIVILEGES_ATTRIBUTES(0)
+            },
         }],
     };
     // SAFETY: the token is open for adjusting and `state` outlives the call.
@@ -228,9 +240,20 @@ pub fn open_objects(
     files: bool,
     limit: usize,
     budget: Duration,
-) -> Vec<OpenObject> {
-    let deadline = Instant::now() + budget;
-    enable_debug_privilege();
+) -> OpenObjects {
+    set_debug_privilege(true);
+    let found = collect(wanted, keys, files, limit, Instant::now() + budget);
+    set_debug_privilege(false);
+    found
+}
+
+fn collect(
+    wanted: impl Fn(u32) -> bool,
+    keys: bool,
+    files: bool,
+    limit: usize,
+    deadline: Instant,
+) -> OpenObjects {
     let (key_type, file_type) = type_indices();
     let me = std::process::id() as usize;
     let mut taken = HashMap::new();
@@ -253,9 +276,9 @@ pub fn open_objects(
     work.sort_by_key(|(kind, e)| (*kind, e.pid));
     let work = Arc::new(work);
 
-    let mut out = Vec::new();
-    let (mut next, mut stuck) = (0, 0);
-    while next < work.len() && stuck <= MAX_STUCK {
+    let mut out = OpenObjects::default();
+    let mut next = 0;
+    while next < work.len() && out.stuck <= MAX_STUCK {
         let (tx, rx) = bounded(256);
         let list = Arc::clone(&work);
         let spawned = std::thread::Builder::new()
@@ -289,13 +312,13 @@ pub fn open_objects(
             match rx.recv_timeout(STUCK.min(left)) {
                 Ok(found) => {
                     next += 1;
-                    out.extend(found);
+                    out.objects.extend(found);
                 }
                 Err(RecvTimeoutError::Disconnected) => return out,
                 Err(RecvTimeoutError::Timeout) => {
                     // Skip the handle the thread hangs on and continue with a new one.
                     next += 1;
-                    stuck += 1;
+                    out.stuck += 1;
                     break;
                 }
             }

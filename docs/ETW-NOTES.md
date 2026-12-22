@@ -385,3 +385,9 @@ Fields (v4 TCP send/recv): `PID size daddr saddr dport sport startime endtime se
 - Windows records the last use per app under `HK(CU|U\<sid>)\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\{webcam,microphone,location}\[NonPackaged\]<app>`; values `LastUsedTimeStart` / `LastUsedTimeStop` (REG_QWORD FILETIME). Non-packaged apps carry their path with `#` for `\`; packaged ones are `Publisher.App_hash`.
 - Live: a Kernel-Registry `SetValue` of those value names. Value DATA is not provided on this build, so an event only says "started" (Start written) or "stopped" (Stop written). The writes are made by a Windows service (not the app), so they appear only when the capture is not filtered to the app's own PID (watch-all or `reg` ops without a process filter).
 - Start-up history: read READ-ONLY (`KEY_READ`, `etw-core/regread.rs`), in use = Start > Stop. Tests use synthetic events and closures only; real values are never touched.
+
+## Names for objects opened before the trace (M9, 2026-12-22)
+
+- Neither the Kernel-Registry nor the Kernel-File manifest (`wevtutil gp ... /ge /gm:true`) has a rundown event or keyword that would list open keys or files. Registry events 16-45 are hive performance events (keyword `0x4000000000000000`).
+- The approach written instead (`etw-core/handles.rs`): `NtQuerySystemInformation` class 64 gives every handle with its object address; names come from `NtQueryObject` on a duplicate. Verified without elevation on this machine: entry layout, object type numbers learned from our own handles, NT names of files. Object addresses are zero without `SeDebugPrivilege`.
+- NOT VERIFIED: that `KeyObject` / `FileObject` in the events equal those addresses. `tracer-capture/tests/live_rundown.rs` decides it.

@@ -32,6 +32,8 @@ pub struct State {
     pub net: net::NetState,
     /// Loaded modules per process, to name stack frames (only fed when stacks are on).
     pub modules: modules::Modules,
+    /// The handle snapshot, waiting for the first event at least as new as it.
+    seed: Option<(i64, Vec<OpenObject>)>,
     /// SID of the user running spyglass: its hive is shown as `HKCU`.
     pub user_sid: Option<String>,
     /// Decode registry value data (`--reg-data`); off by default because traces can leak secrets.
@@ -57,6 +59,7 @@ impl State {
             registry: KeyTable::new(cap),
             net: net::NetState::default(),
             modules: modules::Modules::default(),
+            seed: None,
             user_sid: None,
             reg_data: false,
             queue: Vec::new(),
@@ -89,20 +92,33 @@ impl State {
         }
     }
 
-    /// Names keys and files that were already open when the trace started (NT names, from the
-    /// handle snapshot). Call before the first event: whatever live events say afterwards wins.
-    /// `now` is the snapshot's time (FILETIME).
-    pub fn seed_open_objects(&mut self, objects: &[OpenObject], now: i64) {
+    /// Names for keys and files that were already open (NT names, from the handle snapshot taken at
+    /// `taken` (FILETIME)). They take effect at the first event stamped `taken` or later: an older
+    /// one, still queued, may be about an object that has since closed and left its address to
+    /// another, so it stays unresolved.
+    pub fn seed_open_objects(&mut self, objects: Vec<OpenObject>, taken: i64) {
+        self.seed = Some((taken, objects));
+    }
+
+    /// Called with each event's time before it is normalized. What live events already named wins.
+    pub fn apply_seed(&mut self, ts: i64) {
+        if self.seed.as_ref().is_none_or(|(taken, _)| ts < *taken) {
+            return;
+        }
+        let Some((taken, objects)) = self.seed.take() else {
+            return;
+        };
         for o in objects {
             match o.kind {
-                ObjectKind::Key => {
+                ObjectKind::Key if self.registry.lookup(o.object).is_none() => {
                     let path = map_path(&o.name, self.user_sid.as_deref());
-                    self.registry.on_open(o.object, &path, now);
+                    self.registry.on_open(o.object, &path, taken);
                 }
-                ObjectKind::File => {
+                ObjectKind::File if self.files.table.lookup(o.object, None).is_none() => {
                     let path = self.dos.to_dos_path(&o.name);
-                    self.files.table.on_create(o.object, &path, now);
+                    self.files.table.on_create(o.object, &path, taken);
                 }
+                _ => {}
             }
         }
     }
@@ -162,13 +178,19 @@ mod seed_tests {
             name: name.into(),
         };
         s.seed_open_objects(
-            &[
+            vec![
                 object(1, ObjectKind::Key, r"\REGISTRY\USER\S-1-5-21-1\Software\X"),
                 object(2, ObjectKind::File, r"\Device\HarddiskVolume3\t\a.log"),
             ],
-            10,
+            100,
         );
-        assert_eq!(s.registry.lookup(1).as_deref(), Some(r"HKCU\Software\X"));
+        // Older than the snapshot: the address may have belonged to something else then.
+        s.apply_seed(50);
+        assert_eq!(s.files.table.lookup(2, None), None);
+        // A name from a live event is not overwritten.
+        s.registry.on_open(1, r"HKCU\Live", 60);
+        s.apply_seed(150);
+        assert_eq!(s.registry.lookup(1).as_deref(), Some(r"HKCU\Live"));
         assert_eq!(
             s.files.table.lookup(2, None).as_deref(),
             Some(r"C:\t\a.log")

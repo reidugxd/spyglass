@@ -36,6 +36,8 @@ impl Loaded {
 
 #[derive(Debug, Default)]
 pub struct Modules {
+    /// Set when the capture records stacks; otherwise nothing is tracked.
+    pub enabled: bool,
     processes: HashMap<u32, Loaded>,
 }
 
@@ -51,6 +53,9 @@ impl Modules {
     /// Follows image loads and process exits. Unloads are ignored: a later load at the same address
     /// replaces the entry, and frames of the old module stay nameable.
     pub fn observe(&mut self, ev: &OwnedEvent, d: &Decoded) {
+        if !self.enabled {
+            return;
+        }
         let Some(pid) = d.u64("ProcessID").and_then(|v| u32::try_from(v).ok()) else {
             return;
         };

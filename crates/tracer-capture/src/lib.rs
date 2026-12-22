@@ -136,6 +136,9 @@ pub struct CaptureConfig {
     pub measure_lag: bool,
     /// Record the call stack of file and registry events (more data per event).
     pub stacks: bool,
+    /// Name the keys and files the watched processes already have open (handle snapshot). Off until
+    /// the live test has shown that the addresses match the events' object pointers.
+    pub rundown: bool,
 }
 
 impl Default for CaptureConfig {
@@ -160,6 +163,7 @@ impl Default for CaptureConfig {
             flush_ms: None,
             measure_lag: false,
             stacks: false,
+            rundown: false,
         }
     }
 }
@@ -211,6 +215,8 @@ pub struct StartTimings {
     /// Keys and files already open that were named, and when that finished.
     pub named_at_start: usize,
     pub rundown_done: Duration,
+    /// Name queries that hung (see `etw_core::handles::OpenObjects::stuck`).
+    pub stuck_queries: usize,
 }
 
 /// What a finished capture leaves behind.
@@ -292,13 +298,16 @@ impl<T: Send + 'static> Capture<T> {
 
         // Name what the watched processes already have open. The session is live, so anything that
         // changes from here on is in the queue and overrides what the snapshot says.
-        let keys = ops.contains(&OpKind::Reg) && !cfg.raw;
-        let files = ops.contains(&OpKind::File) && !cfg.raw;
-        let mut named = 0;
+        let wanted = cfg.rundown && !cfg.raw;
+        let keys = wanted && ops.contains(&OpKind::Reg);
+        let files = wanted && ops.contains(&OpKind::File);
+        let (mut named, mut stuck) = (0, 0);
+        state.modules.enabled = cfg.stacks;
         if keys || files {
             let mut scope = ProcessScope::new(cfg.procs.clone(), cfg.children);
             scope.seed(&state.processes);
-            let objects = open_objects(
+            let taken = now_filetime();
+            let found = open_objects(
                 |pid| {
                     let name = state.processes.lookup(pid).map(|p| &*p.name);
                     scope.selects(pid, name)
@@ -308,15 +317,22 @@ impl<T: Send + 'static> Capture<T> {
                 RUNDOWN_LIMIT,
                 RUNDOWN_BUDGET,
             );
-            named = objects.len();
-            state.seed_open_objects(&objects, now_filetime());
+            (named, stuck) = (found.objects.len(), found.stuck);
+            state.seed_open_objects(found.objects, taken);
         }
         let rundown_done = started.elapsed();
         tracing::debug!(
             named,
+            stuck,
             ?rundown_done,
             "named objects opened before the trace"
         );
+        if stuck > 0 {
+            tracing::warn!(
+                stuck,
+                "name queries hung; their handles stay duplicated until they return"
+            );
+        }
 
         let kinds: Vec<Kind> = [
             (OpKind::Proc, Kind::Process),
@@ -395,6 +411,7 @@ impl<T: Send + 'static> Capture<T> {
                 session_ready,
                 snapshot_done,
                 named_at_start: named,
+                stuck_queries: stuck,
                 rundown_done,
             },
         })

@@ -406,6 +406,7 @@ impl Worker {
 
     fn handle_inner(&mut self, ev: &OwnedEvent, out: &mut dyn FnMut(Output)) {
         self.stats.received += 1;
+        self.state.apply_seed(ev.timestamp());
         if self.measure_lag {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

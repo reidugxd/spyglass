@@ -13,6 +13,8 @@
 
 ## 0. Current state (read this first)
 
+**M9 (backlog batch, section 7) is in progress: its status list is the current TODO. Next step needs an elevated terminal.**
+
 M0-M7 are done and committed; **M7.1 is DONE (BENCHMARKS section 26); M8 (section 7) is DONE except the owner's elevated gates and manual checks: see its status line.** Stack: Rust 1.98.1, `windows` 0.101.0, no ETW crate; GUI is egui (eframe, glow).
 Known limits: the CLI idle RAM target (<15 MB) is not met on this machine (two numbers reported in BENCHMARKS); the 64 MB burst memory gate is not met and the ~100-150 MB non-heap burst memory is a KNOWN LIMITATION, no longer chased.
 Hard rules that bite: never enable Kernel-File FILEIO without the event-id filter; output is not ordered by `ts`; registry value data and `KeyName` are empty on this Windows build; PowerShell corrupts non-ASCII when piping; raw bench JSONL must never be committed.
@@ -317,12 +319,14 @@ spyglass [OPTIONS]
       --output <FILE>        JSONL to a file (opened before the session starts; bad path = exit 1)
       --all                  pretty mode only: also show successful OpenKey (hidden by default)
       --raw                  debug: dump every event with its decoded TDH properties
+      --filter <EXPR>        show only matching events: p: path: op: k: !fail, a|b, -term (README)
+      --stacks               detail.stack on file/registry events (JSON only; not yet run live)
   -d, --duration <SECS>      stop automatically
       --alerts, --alerts-only  behavior alerts as {"kind":"alert"} lines (alone with --alerts-only)
       --stats                counters at exit: ETW lost, queue peak, decode us/event, tables, memory
       --cleanup              stop leftover Spyglass-Trace-<pid> sessions of dead processes, report, exit 0 (also when none)
       --tui                  live terminal view (needs a TTY; conflicts with --json/--raw/--output), see README
-  hidden: --tui-store <MB>, --debug-stall <SECS>, --debug-panic, --file-filter <full|no-status|none>, --channel-capacity <MB>, --stop-file <FILE>, --reg-data
+  hidden: --rundown (M9 item 4), --tui-store <MB>, --debug-stall <SECS>, --debug-panic, --file-filter <full|no-status|none>, --channel-capacity <MB>, --stop-file <FILE>, --reg-data
 ```
 
 A filter expression language is post-MVP.
@@ -539,7 +543,7 @@ Gate for items touching `etw-core` or the pipeline: live `--ignored` test + 0-dr
 - [x] 1. "Check an app" keeps its app and duration across the elevated relaunch.
 - [x] 2. Rows that raised an alert are marked in the table.
 - [x] 3. Filter expression (`--filter`, GUI search): one parser, no dependency, bad expression fails before the session.
-- [ ] 4. Registry and file rundown, WRITTEN, NOT RUN LIVE (`etw-core/handles.rs`, `State::seed_open_objects`, `tracer-capture`). Open question for the elevated run: does `KeyObject` equal the handle's object address? Gate: `cargo test -p tracer-capture --test live_rundown -- --ignored --nocapture`, then stress + start time. Limit: targets added during a capture are not seeded.
+- [ ] 4. Registry and file rundown, WRITTEN, NOT RUN LIVE, OFF BY DEFAULT (`CaptureConfig::rundown`, hidden `--rundown`; turn on only after the gate; if the key assertion fails, drop key seeding and record why in ETW-NOTES) (`etw-core/handles.rs`, `State::seed_open_objects`, `tracer-capture`). Open question for the elevated run: does `KeyObject` equal the handle's object address? Gate: `cargo test -p tracer-capture --test live_rundown -- --ignored --nocapture --test-threads=1`, then stress + start time. Limit: targets added during a capture are not seeded.
 - [ ] 5. Stack traces (`--stacks`, CLI only; file + reg events; `state/modules.rs` names frames), WRITTEN, NOT RUN LIVE. Gate: same `live_rundown` test file (second test), then stress with and without `--stacks`.
 - [x] 6. Installer: `installer/package.ps1` (zip) + `install.ps1` (Program Files, per machine; tried into scratch folders, not installed for real). No MSI (no WiX here) and no winget (private repo).
 

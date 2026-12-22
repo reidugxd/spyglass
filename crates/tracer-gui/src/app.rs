@@ -19,7 +19,6 @@ mod everyday;
 mod glass;
 mod keys;
 mod panels;
-pub(crate) use panels::severity_color;
 mod rowmenu;
 mod tour;
 use theme::P;

@@ -731,16 +731,6 @@ impl Table {
                 if r.highlight {
                     painter.rect_filled(row_rect, 0.0, P.highlight);
                 }
-                if let Some(&sev) = self.marks.get(&(r.ts, r.pid)) {
-                    painter.rect_filled(
-                        Rect::from_min_size(
-                            row_rect.min,
-                            vec2(theme::SELECTION_BAR_WIDTH, theme::ROW_HEIGHT),
-                        ),
-                        0.0,
-                        crate::app::severity_color(sev),
-                    );
-                }
                 if bookmarks.contains(&r.seq) {
                     painter.circle_filled(
                         pos2(rect.left() + 6.0, y + theme::ROW_HEIGHT / 2.0),
@@ -757,6 +747,23 @@ impl Table {
                         ),
                         0.0,
                         P.accent,
+                    );
+                }
+                // Over the selection bar (the fill still shows the selection), and never in the
+                // accent colour, which is what a selection looks like.
+                if let Some(&sev) = self.marks.get(&(r.ts, r.pid)) {
+                    let color = if sev >= Severity::Medium {
+                        theme::alarm()
+                    } else {
+                        theme::dim()
+                    };
+                    painter.rect_filled(
+                        Rect::from_min_size(
+                            row_rect.min,
+                            vec2(theme::SELECTION_BAR_WIDTH, theme::ROW_HEIGHT),
+                        ),
+                        0.0,
+                        color,
                     );
                 }
                 let (slot, fresh) = self.cache.lookup(r);

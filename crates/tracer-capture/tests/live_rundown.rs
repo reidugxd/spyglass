@@ -1,7 +1,7 @@
 //! Names of keys and files opened BEFORE the trace (needs an elevated terminal, so `#[ignore]`):
 //!
 //! ```text
-//! cargo test -p tracer-capture --test live_rundown -- --ignored --nocapture
+//! cargo test -p tracer-capture --test live_rundown -- --ignored --nocapture --test-threads=1
 //! ```
 //!
 //! A child PowerShell holds a key under `HKCU\Software\SpyglassTest` and a file in %TEMP% open,
@@ -61,6 +61,7 @@ fn keys_and_files_opened_before_the_trace_are_named() {
     let cfg = CaptureConfig {
         ops: vec![OpKind::Proc, OpKind::File, OpKind::Reg],
         procs: ProcFilter::new(&[child.id().to_string()]),
+        rundown: true,
         ..CaptureConfig::default()
     };
     let mut capture = Capture::start(cfg, Hooks::default(), move || {
@@ -68,8 +69,8 @@ fn keys_and_files_opened_before_the_trace_are_named() {
     })
     .expect("start (elevated?)");
     println!(
-        "named at start: {} in {:?}",
-        capture.timings.named_at_start, capture.timings.rundown_done
+        "named at start: {} in {:?}, hung queries: {}",
+        capture.timings.named_at_start, capture.timings.rundown_done, capture.timings.stuck_queries
     );
     std::fs::write(&go, b"").unwrap();
     child.wait().unwrap();
