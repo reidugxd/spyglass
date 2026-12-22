@@ -52,7 +52,7 @@ enum FileFilter {
 
 /// Spyglass: a driverless ETW system tracer for Windows: processes, images, files and registry.
 #[derive(Parser, Debug)]
-#[command(version, about)]
+#[command(name = "spyglass", version, about)]
 struct Cli {
     /// Only this process (name, case-insensitive, or PID). Repeatable.
     #[arg(short = 'p', long = "proc", value_name = "NAME|PID")]

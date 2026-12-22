@@ -7,3 +7,4 @@ bench/results/**/.done-*
 
 # spike build output
 spikes/*/target/
+dist/

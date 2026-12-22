@@ -35,6 +35,10 @@ cargo build --release
   Closing stdout (`| head`, `jq` exits) is a normal stop.
 - The ETW session (`Spyglass-Trace`) is always stopped on exit, Ctrl+C, console close and panic. `logman query -ets` shows nothing afterwards.
 
+## Install
+
+`installer\package.ps1` builds `dist\spyglass-<version>-x64.zip`. Unpack it and, in an Administrator PowerShell, run `powershell -ExecutionPolicy Bypass -File .\install.ps1`: it copies the two programs to `C:\Program Files\Spyglass`, adds a Start menu entry and lists Spyglass under installed apps. Removing it from there (or `install.ps1 -Uninstall`) deletes only what it installed; your settings in `%APPDATA%\Spyglass` stay. The binaries are not code-signed, so SmartScreen may warn about a downloaded copy. There is no MSI and no winget package yet (winget needs a public download).
+
 ## Call stacks
 
 `--stacks` (JSON output only) adds `detail.stack` to file and registry events: the user-mode frames, innermost first, as `module.dll+0x1234`, or a bare address when no loaded module holds it. No symbol files are read or downloaded, so there are no function names. Kernel frames are left out. It costs more per event, so leave it off unless you need it.

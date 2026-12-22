@@ -541,7 +541,7 @@ Gate for items touching `etw-core` or the pipeline: live `--ignored` test + 0-dr
 - [x] 3. Filter expression (`--filter`, GUI search): one parser, no dependency, bad expression fails before the session.
 - [ ] 4. Registry and file rundown, WRITTEN, NOT RUN LIVE (`etw-core/handles.rs`, `State::seed_open_objects`, `tracer-capture`). Open question for the elevated run: does `KeyObject` equal the handle's object address? Gate: `cargo test -p tracer-capture --test live_rundown -- --ignored --nocapture`, then stress + start time. Limit: targets added during a capture are not seeded.
 - [ ] 5. Stack traces (`--stacks`, CLI only; file + reg events; `state/modules.rs` names frames), WRITTEN, NOT RUN LIVE. Gate: same `live_rundown` test file (second test), then stress with and without `--stacks`.
-- [ ] 6. Installer (portable zip + MSI source; a winget entry is not possible while the repo is private).
+- [x] 6. Installer: `installer/package.ps1` (zip) + `install.ps1` (Program Files, per machine; tried into scratch folders, not installed for real). No MSI (no WiX here) and no winget (private repo).
 
 **Post-MVP backlog (priority order):**
 1. **Registry key rundown** (top priority): name keys that were opened before the trace started, so opens
