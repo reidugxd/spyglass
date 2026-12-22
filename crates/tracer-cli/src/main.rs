@@ -388,6 +388,8 @@ fn run_cli() -> Result<ExitCode> {
     let started = capture.timings.started;
     let session_ready = started.duration_since(t_main) + capture.timings.session_ready;
     let snapshot_done = started.duration_since(t_main) + capture.timings.snapshot_done;
+    let rundown_done = started.duration_since(t_main) + capture.timings.rundown_done;
+    let named_at_start = capture.timings.named_at_start;
     let session = capture.session_name().to_owned();
     eprintln!("spyglass: session '{session}' running (Ctrl+C to stop)");
 
@@ -474,9 +476,11 @@ fn run_cli() -> Result<ExitCode> {
             .first_event_at
             .map(|t| t.duration_since(t_main));
         eprintln!(
-            "startup (from main): session_ready={:.1} ms snapshot_done={:.1} ms first_event={}",
+            "startup (from main): session_ready={:.1} ms snapshot_done={:.1} ms rundown_done={:.1} ms named={} first_event={}",
             session_ready.as_secs_f64() * 1000.0,
             snapshot_done.as_secs_f64() * 1000.0,
+            rundown_done.as_secs_f64() * 1000.0,
+            named_at_start,
             first_event.map_or("none".to_owned(), |d| format!(
                 "{:.1} ms",
                 d.as_secs_f64() * 1000.0

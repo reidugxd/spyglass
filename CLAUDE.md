@@ -539,7 +539,7 @@ Gate for items touching `etw-core` or the pipeline: live `--ignored` test + 0-dr
 - [x] 1. "Check an app" keeps its app and duration across the elevated relaunch.
 - [x] 2. Rows that raised an alert are marked in the table.
 - [x] 3. Filter expression (`--filter`, GUI search): one parser, no dependency, bad expression fails before the session.
-- [ ] 4. Registry and file rundown: names of keys/files opened before the trace (handle snapshot after the session is live; live events win; disk files only; never guess).
+- [ ] 4. Registry and file rundown, WRITTEN, NOT RUN LIVE (`etw-core/handles.rs`, `State::seed_open_objects`, `tracer-capture`). Open question for the elevated run: does `KeyObject` equal the handle's object address? Gate: `cargo test -p tracer-capture --test live_rundown -- --ignored --nocapture`, then stress + start time. Limit: targets added during a capture are not seeded.
 - [ ] 5. Stack traces, opt-in, frames as module+offset, no symbol downloads.
 - [ ] 6. Installer (portable zip + MSI source; a winget entry is not possible while the repo is private).
 

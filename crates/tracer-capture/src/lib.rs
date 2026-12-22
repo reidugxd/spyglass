@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 use etw_core::consumer::{Counters, EventStream};
+use etw_core::handles::open_objects;
 use etw_core::provider::{
     DNS_CLIENT, FILE_EVENT_IDS_NO_STATUS, KERNEL_FILE, KERNEL_NETWORK, KERNEL_PROCESS,
     KERNEL_REGISTRY, Provider, process_kw,
@@ -24,7 +25,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use tracer_engine::filter::{PathFilter, ProcFilter};
+use tracer_engine::filter::{PathFilter, ProcFilter, ProcessScope};
 use tracer_engine::model::Kind;
 use tracer_engine::pipeline::{ScopeUpdates, Sink, Worker, WorkerConfig, WorkerStats, run};
 use tracer_engine::state::State;
@@ -186,12 +187,27 @@ pub enum CaptureError {
     AlreadyStopped,
 }
 
+/// Tables hold this many entries of each kind: naming more would only evict them again.
+const RUNDOWN_LIMIT: usize = 50_000;
+/// Events queue up while the snapshot runs, so it may not take long.
+const RUNDOWN_BUDGET: Duration = Duration::from_secs(2);
+
+fn now_filetime() -> i64 {
+    let unix = std::time::UNIX_EPOCH
+        .elapsed()
+        .map_or(0, |d| (d.as_nanos() / 100) as i64);
+    unix + 116_444_736_000_000_000
+}
+
 /// Where the time went before events could flow (measured from the call to [`Capture::start`]).
 #[derive(Debug, Clone, Copy)]
 pub struct StartTimings {
     pub started: Instant,
     pub session_ready: Duration,
     pub snapshot_done: Duration,
+    /// Keys and files already open that were named, and when that finished.
+    pub named_at_start: usize,
+    pub rundown_done: Duration,
 }
 
 /// What a finished capture leaves behind.
@@ -258,6 +274,34 @@ impl<T: Send + 'static> Capture<T> {
             .processes
             .seed(snapshot_processes().map_err(CaptureError::Snapshot)?);
         let snapshot_done = started.elapsed();
+
+        // Name what the watched processes already have open. The session is live, so anything that
+        // changes from here on is in the queue and overrides what the snapshot says.
+        let keys = ops.contains(&OpKind::Reg) && !cfg.raw;
+        let files = ops.contains(&OpKind::File) && !cfg.raw;
+        let mut named = 0;
+        if keys || files {
+            let mut scope = ProcessScope::new(cfg.procs.clone(), cfg.children);
+            scope.seed(&state.processes);
+            let objects = open_objects(
+                |pid| {
+                    let name = state.processes.lookup(pid).map(|p| &*p.name);
+                    scope.selects(pid, name)
+                },
+                keys,
+                files,
+                RUNDOWN_LIMIT,
+                RUNDOWN_BUDGET,
+            );
+            named = objects.len();
+            state.seed_open_objects(&objects, now_filetime());
+        }
+        let rundown_done = started.elapsed();
+        tracing::debug!(
+            named,
+            ?rundown_done,
+            "named objects opened before the trace"
+        );
 
         let kinds: Vec<Kind> = [
             (OpKind::Proc, Kind::Process),
@@ -335,6 +379,8 @@ impl<T: Send + 'static> Capture<T> {
                 started,
                 session_ready,
                 snapshot_done,
+                named_at_start: named,
+                rundown_done,
             },
         })
     }

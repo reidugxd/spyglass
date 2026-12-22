@@ -10,6 +10,8 @@ pub use capped::ContainerStat;
 
 use crate::model::Event;
 use crate::normalize::file::finish_create;
+use crate::normalize::registry::map_path;
+use etw_core::handles::{ObjectKind, OpenObject};
 use etw_core::winutil::DosDevices;
 use file::{DEFAULT_CAP, FileTable, PENDING_TIMEOUT, PendingCreates, TableSizes};
 use process::ProcessTable;
@@ -83,6 +85,24 @@ impl State {
         }
     }
 
+    /// Names keys and files that were already open when the trace started (NT names, from the
+    /// handle snapshot). Call before the first event: whatever live events say afterwards wins.
+    /// `now` is the snapshot's time (FILETIME).
+    pub fn seed_open_objects(&mut self, objects: &[OpenObject], now: i64) {
+        for o in objects {
+            match o.kind {
+                ObjectKind::Key => {
+                    let path = map_path(&o.name, self.user_sid.as_deref());
+                    self.registry.on_open(o.object, &path, now);
+                }
+                ObjectKind::File => {
+                    let path = self.dos.to_dos_path(&o.name);
+                    self.files.table.on_create(o.object, &path, now);
+                }
+            }
+        }
+    }
+
     pub fn with_user_sid(mut self, sid: impl Into<String>) -> Self {
         self.user_sid = Some(sid.into());
         self
@@ -119,5 +139,37 @@ impl State {
             est_bytes: capped::deque_bytes::<Event>(self.queue.capacity()),
         });
         v
+    }
+}
+
+#[cfg(test)]
+mod seed_tests {
+    use super::*;
+
+    #[test]
+    fn handles_open_before_the_trace_are_named_like_live_ones() {
+        let dos =
+            DosDevices::from_pairs(vec![(r"\Device\HarddiskVolume3".into(), "C:".into())], None);
+        let mut s = State::new(dos).with_user_sid("S-1-5-21-1");
+        let object = |object, kind, name: &str| OpenObject {
+            pid: 7,
+            object,
+            kind,
+            name: name.into(),
+        };
+        s.seed_open_objects(
+            &[
+                object(1, ObjectKind::Key, r"\REGISTRY\USER\S-1-5-21-1\Software\X"),
+                object(2, ObjectKind::File, r"\Device\HarddiskVolume3\t\a.log"),
+            ],
+            10,
+        );
+        assert_eq!(s.registry.lookup(1).as_deref(), Some(r"HKCU\Software\X"));
+        assert_eq!(
+            s.files.table.lookup(2, None).as_deref(),
+            Some(r"C:\t\a.log")
+        );
+        // Kinds do not leak into each other's table.
+        assert_eq!(s.registry.lookup(2), None);
     }
 }

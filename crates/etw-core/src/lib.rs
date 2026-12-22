@@ -9,6 +9,7 @@ pub mod console;
 pub mod consumer;
 pub mod elevation;
 pub mod error;
+pub mod handles;
 pub mod provider;
 pub mod queue;
 pub mod record;
