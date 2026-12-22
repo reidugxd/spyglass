@@ -6,7 +6,7 @@
 
 use crate::winutil::OwnedHandle;
 use crossbeam_channel::{RecvTimeoutError, bounded};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::windows::io::AsRawHandle;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -144,14 +144,25 @@ fn handle_table() -> Vec<HandleEntry> {
     Vec::new()
 }
 
+/// RAII for the probe key.
+struct OwnedKey(HKEY);
+
+impl Drop for OwnedKey {
+    fn drop(&mut self) {
+        // SAFETY: opened by `type_indices`, closed exactly once.
+        let _ = unsafe { RegCloseKey(self.0) };
+    }
+}
+
 /// The object type numbers differ between Windows builds: learn them from two handles of our own.
 fn type_indices() -> (Option<u16>, Option<u16>) {
     let file = std::env::current_exe().and_then(std::fs::File::open).ok();
-    let mut key = HKEY::default();
-    // SAFETY: a static subkey name and a valid out pointer; the key is closed below.
+    let mut raw = HKEY::default();
+    // SAFETY: a static subkey name and a valid out pointer; the key is wrapped for closing.
     let opened =
-        unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, w!("Software"), None, KEY_READ, &mut key) }
+        unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, w!("Software"), None, KEY_READ, &mut raw) }
             .is_ok();
+    let key = opened.then(|| OwnedKey(raw));
     let table = handle_table();
     let me = std::process::id() as usize;
     let index_of = |handle: usize| {
@@ -160,16 +171,11 @@ fn type_indices() -> (Option<u16>, Option<u16>) {
             .find(|e| e.pid == me && e.handle == handle)
             .map(|e| e.type_index)
     };
-    let types = (
-        opened.then_some(key.0 as usize).and_then(index_of),
+    (
+        key.as_ref().and_then(|k| index_of(k.0.0 as usize)),
         file.as_ref()
             .and_then(|f| index_of(f.as_raw_handle() as usize)),
-    );
-    if opened {
-        // SAFETY: opened above, closed once.
-        let _ = unsafe { RegCloseKey(key) };
-    }
-    types
+    )
 }
 
 fn name_of(handle: HANDLE, buf: &mut [u64]) -> Option<String> {
@@ -242,7 +248,14 @@ pub fn open_objects(
     budget: Duration,
 ) -> OpenObjects {
     set_debug_privilege(true);
-    let found = collect(wanted, keys, files, limit, Instant::now() + budget);
+    let mut found = collect(wanted, keys, files, limit, Instant::now() + budget);
+    // A handle value can be closed and reused while the names are being asked for: keep only what
+    // is still the same handle on the same object, so a name never lands on another's address.
+    let still: HashSet<(u32, u64)> = handle_table()
+        .iter()
+        .map(|e| (e.pid as u32, e.object as u64))
+        .collect();
+    found.objects.retain(|o| still.contains(&(o.pid, o.object)));
     set_debug_privilege(false);
     found
 }
@@ -309,12 +322,15 @@ fn collect(
             if left.is_zero() {
                 return out;
             }
-            match rx.recv_timeout(STUCK.min(left)) {
+            let wait = STUCK.min(left);
+            match rx.recv_timeout(wait) {
                 Ok(found) => {
                     next += 1;
                     out.objects.extend(found);
                 }
                 Err(RecvTimeoutError::Disconnected) => return out,
+                // The budget ran out, not the query: nothing is known to hang.
+                Err(RecvTimeoutError::Timeout) if wait < STUCK => return out,
                 Err(RecvTimeoutError::Timeout) => {
                     // Skip the handle the thread hangs on and continue with a new one.
                     next += 1;

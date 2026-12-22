@@ -340,6 +340,11 @@ impl App {
                         .insights
                         .digest_start(crate::engine::now_filetime(), &targets);
                 }
+                super::Phase::DeclinedUac => {
+                    self.check.waiting = false;
+                    self.check.started_capture = false;
+                    self.check.error = Some("Administrator access was declined.".to_owned());
+                }
                 super::Phase::Failed(msg) => {
                     self.check.waiting = false;
                     self.check.started_capture = false;
@@ -448,7 +453,10 @@ impl App {
         let phase = self.engine.phase();
         if matches!(
             phase,
-            super::Phase::Idle | super::Phase::Stopped | super::Phase::Failed(_)
+            super::Phase::Idle
+                | super::Phase::Stopped
+                | super::Phase::DeclinedUac
+                | super::Phase::Failed(_)
         ) {
             if self.engine.elevated {
                 self.check.started_capture = true;

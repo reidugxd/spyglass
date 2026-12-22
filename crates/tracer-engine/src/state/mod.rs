@@ -114,7 +114,7 @@ impl State {
                     let path = map_path(&o.name, self.user_sid.as_deref());
                     self.registry.on_open(o.object, &path, taken);
                 }
-                ObjectKind::File if self.files.table.lookup(o.object, None).is_none() => {
+                ObjectKind::File if !self.files.table.knows(o.object) => {
                     let path = self.dos.to_dos_path(&o.name);
                     self.files.table.on_create(o.object, &path, taken);
                 }

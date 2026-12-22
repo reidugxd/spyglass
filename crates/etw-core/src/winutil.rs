@@ -2,7 +2,7 @@
 //! They live here so that all FFI stays in `etw-core`.
 
 use crate::error::{Error, Result};
-use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, ERROR_BAD_LENGTH, FILETIME, HANDLE};
 use windows::Win32::Storage::FileSystem::QueryDosDeviceW;
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, PROCESSENTRY32W,
@@ -119,8 +119,18 @@ pub fn snapshot_processes() -> Result<Vec<ProcessEntry>> {
 
 /// The modules loaded in `pid` as `(base, size, file name)`; empty if the process cannot be read.
 pub fn snapshot_modules(pid: u32) -> Vec<(u64, u64, String)> {
-    // SAFETY: plain FFI call; the handle is wrapped for closing.
-    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) };
+    // ERROR_BAD_LENGTH means the module list changed under the snapshot: documented as "retry".
+    let mut attempts = 0;
+    let snap = loop {
+        attempts += 1;
+        // SAFETY: plain FFI call; the handle is wrapped for closing.
+        let snap =
+            unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) };
+        match snap {
+            Err(e) if attempts < 4 && e.code() == ERROR_BAD_LENGTH.to_hresult() => continue,
+            other => break other,
+        }
+    };
     let Ok(snap) = snap.map(OwnedHandle) else {
         return Vec::new();
     };

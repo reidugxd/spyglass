@@ -20,6 +20,14 @@ $files = 'spyglass.exe', 'spyglass-gui.exe', 'README.md', 'install.ps1'
 $shortcut = Join-Path $StartMenu 'Spyglass.lnk'
 
 if ($Uninstall) {
+    # "Installed apps" runs the uninstall command with a normal token: ask for an administrator one.
+    $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+    if ($UninstallKey -like 'HKLM:*' -and -not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        $again = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Uninstall " +
+            "-Destination `"$Destination`" -StartMenu `"$StartMenu`""
+        Start-Process powershell -Verb RunAs -ArgumentList $again
+        return
+    }
     foreach ($f in $files) {
         $p = Join-Path $Destination $f
         if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p }

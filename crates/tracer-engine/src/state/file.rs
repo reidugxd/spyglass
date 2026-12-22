@@ -149,6 +149,11 @@ impl FileTable {
         true
     }
 
+    /// Whether the object is known, without counting it as a lookup.
+    pub fn knows(&self, object: u64) -> bool {
+        self.objects.get(object).is_some()
+    }
+
     /// `FileObject` first, then `FileKey` (a file opened before tracing started may still be
     /// known by key through NameCreate or an earlier resolved operation).
     pub fn lookup(&self, object: u64, key: Option<u64>) -> Option<Arc<str>> {

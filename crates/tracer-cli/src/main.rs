@@ -78,7 +78,7 @@ struct Cli {
 
     /// Show only matching events, e.g. "op:write|delete path:appdata -p:chrome" (terms: p: path: op: k:
     /// !fail; a|b is either, -term excludes). Alerts still see every captured event
-    #[arg(long, value_name = "EXPR", conflicts_with_all = ["tui", "raw", "cleanup"])]
+    #[arg(long, value_name = "EXPR", allow_hyphen_values = true, conflicts_with_all = ["tui", "raw", "cleanup"])]
     filter: Option<String>,
 
     /// Which providers to trace; a provider is enabled in the ETW session only if its op is listed
@@ -733,6 +733,12 @@ fn print_stats(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_filter_may_start_with_an_exclusion() {
+        let cli = Cli::try_parse_from(["spyglass", "--filter", "-p:chrome"]).unwrap();
+        assert_eq!(cli.filter.as_deref(), Some("-p:chrome"));
+    }
 
     #[test]
     fn cleanup_is_a_standalone_visible_command() {

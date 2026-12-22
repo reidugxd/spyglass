@@ -42,12 +42,17 @@ pub struct Modules {
 }
 
 impl Modules {
-    pub fn add(&mut self, pid: u32, base: u64, size: u64, name: &str) {
+    fn process(&mut self, pid: u32) -> &mut Loaded {
         if self.processes.len() >= MAX_PROCESSES && !self.processes.contains_key(&pid) {
             self.processes.clear();
         }
-        let loaded = self.processes.entry(pid).or_default();
-        loaded.by_base.insert(base, (size, name.to_owned()));
+        self.processes.entry(pid).or_default()
+    }
+
+    pub fn add(&mut self, pid: u32, base: u64, size: u64, name: &str) {
+        self.process(pid)
+            .by_base
+            .insert(base, (size, name.to_owned()));
     }
 
     /// Follows image loads and process exits. Unloads are ignored: a later load at the same address
@@ -108,7 +113,7 @@ impl Modules {
         for (base, size, name) in snapshot_modules(pid) {
             self.add(pid, base, size, &name);
         }
-        self.processes.entry(pid).or_default().read_at = Some(Instant::now());
+        self.process(pid).read_at = Some(Instant::now());
     }
 }
 

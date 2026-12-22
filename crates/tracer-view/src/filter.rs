@@ -195,6 +195,9 @@ pub fn check_query(text: &str) -> Result<(), String> {
         if t.is_empty() {
             return Err("a lone '-' excludes nothing".to_owned());
         }
+        if alternatives(t).next().is_none() {
+            return Err("'|' goes inside a value, without spaces: op:write|delete".to_owned());
+        }
         let Some((key, value)) = t.split_once(':') else {
             continue;
         };
@@ -289,7 +292,7 @@ impl ViewFilter {
                 if !v.is_empty() {
                     self.paths.push(v.to_owned());
                 }
-            } else {
+            } else if alternatives(&lower).next().is_some() {
                 self.paths.push(lower);
             }
         }
@@ -449,7 +452,15 @@ mod tests {
         ] {
             assert_eq!(check_query(good), Ok(()), "{good}");
         }
-        for bad in ["proc:x", "op:wrote", "k:disk", "path:", "\"open", "-"] {
+        for bad in [
+            "proc:x",
+            "op:wrote",
+            "k:disk",
+            "path:",
+            "\"open",
+            "-",
+            "op:write | delete",
+        ] {
             assert!(check_query(bad).is_err(), "{bad}");
         }
     }

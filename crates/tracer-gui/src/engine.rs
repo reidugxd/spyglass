@@ -1034,11 +1034,22 @@ fn elevated_args(mut args: Vec<String>, targets: Vec<String>, extra: Vec<String>
     if !args.iter().any(|a| a == "--autostart") {
         args.push("--autostart".to_owned());
     }
-    if !args.iter().any(|a| a == "-p" || a == "--proc") {
-        for t in targets {
-            args.push("--proc".to_owned());
-            args.push(t);
+    // What the window shows now wins over what it was started with.
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "-p" || args[i] == "--proc" {
+            args.drain(i..(i + 2).min(args.len()));
+        } else if args[i].starts_with("--proc=")
+            || (args[i].starts_with("-p") && !args[i].starts_with("--"))
+        {
+            args.remove(i);
+        } else {
+            i += 1;
         }
+    }
+    for t in targets {
+        args.push("--proc".to_owned());
+        args.push(t);
     }
     if let Some(flag) = extra.first()
         && let Some(i) = args.iter().position(|a| a == flag)
@@ -1094,6 +1105,14 @@ mod relaunch_tests {
         assert_eq!(
             first,
             v(&["--autostart", "--proc", "a.exe", "--resume-check", "120"])
+        );
+        assert_eq!(
+            elevated_args(
+                v(&["--proc=old", "-p", "x", "-pz.exe"]),
+                v(&["b.exe"]),
+                Vec::new()
+            ),
+            v(&["--autostart", "--proc", "b.exe"])
         );
         let again = elevated_args(first, v(&["a.exe"]), v(&["--resume-check", "30"]));
         assert_eq!(
