@@ -35,6 +35,10 @@ cargo build --release
   Closing stdout (`| head`, `jq` exits) is a normal stop.
 - The ETW session (`Spyglass-Trace`) is always stopped on exit, Ctrl+C, console close and panic. `logman query -ets` shows nothing afterwards.
 
+## Call stacks
+
+`--stacks` (JSON output only) adds `detail.stack` to file and registry events: the user-mode frames, innermost first, as `module.dll+0x1234`, or a bare address when no loaded module holds it. No symbol files are read or downloaded, so there are no function names. Kernel frames are left out. It costs more per event, so leave it off unless you need it.
+
 ## Filter expressions
 
 `--filter` on the command line and the search box of the window and of `--tui` take the same language. Terms are separated by spaces and all must match (several `p:` terms are alternatives).

@@ -499,9 +499,20 @@ impl Worker {
         }
 
         // Always run the normalizers: they keep the process table current.
-        let normalized = normalize(ev, &decoded, &mut self.state, Instant::now());
+        let mut normalized = normalize(ev, &decoded, &mut self.state, Instant::now());
+        // The raw addresses are named at the output. A finished create already carries its opener's
+        // stack; the stack of the OperationEnd that finished it is not that.
+        if let Some(stack) = &ev.stack
+            && !(ev.provider() == KERNEL_FILE.guid && ev.id() == file::EVT_OPERATION_END)
+            && let Some(e) = normalized.as_mut()
+        {
+            e.detail
+                .entry("stack")
+                .or_insert_with(|| serde_json::json!(stack));
+        }
         if ev.provider() == KERNEL_PROCESS.guid {
             self.track_process(ev, &decoded);
+            self.state.modules.observe(ev, &decoded);
         }
 
         if self.cfg.raw {
@@ -611,6 +622,8 @@ impl Worker {
             self.stats.suppressed_kind += 1;
         } else if self.scope.selects(e.pid, e.process.as_deref()) && self.cfg.path.matches(&e) {
             self.stats.emitted += 1;
+            let mut e = e;
+            self.state.modules.name_stack(&mut e);
             out(Output::Event(e));
         } else {
             self.stats.filtered_out += 1;

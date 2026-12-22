@@ -6,6 +6,7 @@ fn t0() -> Instant {
 
 fn pc(object: u64) -> PendingCreate {
     PendingCreate {
+        stack: None,
         ts: 1,
         pid: 1,
         tid: 1,

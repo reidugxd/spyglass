@@ -188,6 +188,7 @@ fn create(ev: &OwnedEvent, d: &Decoded, st: &mut State, now: Instant, new_file: 
         share_access: d.u64("ShareAccess").unwrap_or(0),
         new_file,
         delete_on_close: d.u64("CreateOptions").unwrap_or(0) & FILE_DELETE_ON_CLOSE != 0,
+        stack: ev.stack.clone(),
     };
     // An Irp reused before its End arrived: report the earlier create with unknown status.
     if let Some(replaced) = st.files.pending.insert(irp, pc, now) {
@@ -251,6 +252,9 @@ pub fn finish_create(
         json!(format!("{:#x}", pc.options & 0x00FF_FFFF)),
     );
     detail.insert("attributes".into(), json!(format!("{:#x}", pc.attributes)));
+    if let Some(stack) = &pc.stack {
+        detail.insert("stack".into(), json!(stack));
+    }
     detail.insert(
         "share_access".into(),
         json!(format!("{:#x}", pc.share_access)),

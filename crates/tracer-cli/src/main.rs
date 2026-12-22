@@ -67,6 +67,11 @@ struct Cli {
     #[arg(long, value_name = "SUBSTR")]
     path: Option<String>,
 
+    /// Add the user-mode call stack of file and registry events to detail.stack, as
+    /// "module.dll+0x1234" (JSON output only; costs more per event)
+    #[arg(long, conflicts_with_all = ["tui", "raw", "cleanup"])]
+    stacks: bool,
+
     /// Show only matching events, e.g. "op:write|delete path:appdata -p:chrome" (terms: p: path: op: k:
     /// !fail; a|b is either, -term excludes). Alerts still see every captured event
     #[arg(long, value_name = "EXPR", conflicts_with_all = ["tui", "raw", "cleanup"])]
@@ -323,6 +328,9 @@ fn run_cli() -> Result<ExitCode> {
     } else {
         Format::Pretty
     };
+    if cli.stacks && format == Format::Pretty {
+        anyhow::bail!("--stacks is only written to JSON: add --json or --output FILE");
+    }
     let style = Style {
         color: stdout_is_tty && cli.output.is_none(),
         width: if stdout_is_tty && cli.output.is_none() {
@@ -346,6 +354,7 @@ fn run_cli() -> Result<ExitCode> {
         // The live terminal view asks ETW for its buffers every 250 ms (BENCHMARKS section 23).
         flush_ms: cli.flush_ms.or(cli.tui.then_some(250)),
         measure_lag: cli.lag,
+        stacks: cli.stacks,
     };
     let raw = cli.raw;
     let filter = cli.filter.clone();

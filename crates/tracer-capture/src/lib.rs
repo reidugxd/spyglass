@@ -134,6 +134,8 @@ pub struct CaptureConfig {
     pub flush_ms: Option<u64>,
     /// Measure the arrival lag of events (`WorkerStats::lag`); costs a clock read per event.
     pub measure_lag: bool,
+    /// Record the call stack of file and registry events (more data per event).
+    pub stacks: bool,
 }
 
 impl Default for CaptureConfig {
@@ -157,6 +159,7 @@ impl Default for CaptureConfig {
             learn_all: false,
             flush_ms: None,
             measure_lag: false,
+            stacks: false,
         }
     }
 }
@@ -242,7 +245,16 @@ impl<T: Send + 'static> Capture<T> {
         let started = Instant::now();
         let mut ops = cfg.ops.clone();
         ops.dedup();
-        let providers = providers_for(&ops, cfg.file_filter);
+        let mut providers = providers_for(&ops, cfg.file_filter);
+        if cfg.stacks {
+            // Module loads name the frames, whether or not image events are shown.
+            for p in providers
+                .iter_mut()
+                .filter(|p| p.guid == KERNEL_PROCESS.guid)
+            {
+                p.keywords |= process_kw::IMAGE;
+            }
+        }
         // Every enabled provider is forwarded to the decode thread.
         let forward: Vec<GUID> = providers.iter().map(|p| p.guid).collect();
         let stream = EventStream {
@@ -257,8 +269,11 @@ impl<T: Send + 'static> Capture<T> {
             tracing::warn!(sessions = ?stopped.iter().map(|s| &s.name).collect::<Vec<_>>(), "stopped leftover sessions of dead processes");
         }
         let name = session_name();
-        let (trace, rx) =
-            LiveTrace::start_streaming(&SessionConfig::new(name.clone()), &providers, &stream)?;
+        let mut session_cfg = SessionConfig::new(name.clone());
+        if cfg.stacks {
+            session_cfg.stack_providers = vec![KERNEL_FILE.guid, KERNEL_REGISTRY.guid];
+        }
+        let (trace, rx) = LiveTrace::start_streaming(&session_cfg, &providers, &stream)?;
         let session_ready = started.elapsed();
         let counters = trace.counters();
 

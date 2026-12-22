@@ -9,12 +9,13 @@ use crate::provider::Provider;
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_MORE_DATA, WIN32_ERROR};
 use windows::Win32::System::Diagnostics::Etw::{
     CONTROLTRACE_HANDLE, ControlTraceW, ENABLE_TRACE_PARAMETERS, ENABLE_TRACE_PARAMETERS_VERSION_2,
-    EVENT_CONTROL_CODE_ENABLE_PROVIDER, EVENT_FILTER_DESCRIPTOR, EVENT_FILTER_EVENT_ID,
-    EVENT_FILTER_TYPE_EVENT_ID, EVENT_TRACE_CONTROL_FLUSH, EVENT_TRACE_CONTROL_QUERY,
-    EVENT_TRACE_CONTROL_STOP, EVENT_TRACE_PROPERTIES, EVENT_TRACE_REAL_TIME_MODE, EnableTraceEx2,
-    QueryAllTracesW, StartTraceW, WNODE_FLAG_TRACED_GUID,
+    EVENT_CONTROL_CODE_ENABLE_PROVIDER, EVENT_ENABLE_PROPERTY_STACK_TRACE, EVENT_FILTER_DESCRIPTOR,
+    EVENT_FILTER_EVENT_ID, EVENT_FILTER_TYPE_EVENT_ID, EVENT_TRACE_CONTROL_FLUSH,
+    EVENT_TRACE_CONTROL_QUERY, EVENT_TRACE_CONTROL_STOP, EVENT_TRACE_PROPERTIES,
+    EVENT_TRACE_REAL_TIME_MODE, EnableTraceEx2, QueryAllTracesW, StartTraceW,
+    WNODE_FLAG_TRACED_GUID,
 };
-use windows::core::PCWSTR;
+use windows::core::{GUID, PCWSTR};
 
 /// Counters reported by ETW itself (as opposed to our own drop counters).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -39,6 +40,8 @@ pub struct SessionConfig {
     pub min_buffers: u32,
     pub max_buffers: u32,
     pub flush_timer_secs: u32,
+    /// Providers whose events carry the call stack (`EVENT_ENABLE_PROPERTY_STACK_TRACE`).
+    pub stack_providers: Vec<GUID>,
 }
 
 impl SessionConfig {
@@ -54,6 +57,7 @@ impl SessionConfig {
             min_buffers,
             max_buffers: 4 * min_buffers,
             flush_timer_secs: 1,
+            stack_providers: Vec::new(),
         }
     }
 }
@@ -314,6 +318,9 @@ impl Session {
                 Version: ENABLE_TRACE_PARAMETERS_VERSION_2,
                 ..ENABLE_TRACE_PARAMETERS::default()
             };
+            if cfg.stack_providers.contains(&p.guid) {
+                params.EnableProperty = EVENT_ENABLE_PROPERTY_STACK_TRACE;
+            }
             if let Some(buf) = &filter_buf {
                 desc.Ptr = buf.as_ptr() as u64;
                 desc.Size = (std::mem::offset_of!(EVENT_FILTER_EVENT_ID, Events)

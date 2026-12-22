@@ -5,7 +5,8 @@ use crate::error::{Error, Result};
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
 use windows::Win32::Storage::FileSystem::QueryDosDeviceW;
 use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, PROCESSENTRY32W,
+    Process32FirstW, Process32NextW, TH32CS_SNAPMODULE, TH32CS_SNAPMODULE32, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Memory::{
     GetProcessHeap, GetProcessHeaps, HEAP_FLAGS, HEAP_SUMMARY, HeapCompact, HeapSummary,
@@ -114,6 +115,37 @@ pub fn snapshot_processes() -> Result<Vec<ProcessEntry>> {
         more = unsafe { Process32NextW(snap.0, &mut entry) }.is_ok();
     }
     Ok(out)
+}
+
+/// The modules loaded in `pid` as `(base, size, file name)`; empty if the process cannot be read.
+pub fn snapshot_modules(pid: u32) -> Vec<(u64, u64, String)> {
+    // SAFETY: plain FFI call; the handle is wrapped for closing.
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) };
+    let Ok(snap) = snap.map(OwnedHandle) else {
+        return Vec::new();
+    };
+    let mut entry = MODULEENTRY32W {
+        dwSize: size_of::<MODULEENTRY32W>() as u32,
+        ..MODULEENTRY32W::default()
+    };
+    let mut out = Vec::new();
+    // SAFETY: `entry.dwSize` is set and `snap.0` is a live snapshot handle.
+    let mut more = unsafe { Module32FirstW(snap.0, &mut entry) }.is_ok();
+    while more {
+        let len = entry
+            .szModule
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(entry.szModule.len());
+        out.push((
+            entry.modBaseAddr as u64,
+            u64::from(entry.modBaseSize),
+            String::from_utf16_lossy(&entry.szModule[..len]),
+        ));
+        // SAFETY: same invariants as for Module32FirstW.
+        more = unsafe { Module32NextW(snap.0, &mut entry) }.is_ok();
+    }
+    out
 }
 
 /// Memory of this process, in bytes.

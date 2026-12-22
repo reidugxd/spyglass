@@ -328,6 +328,8 @@ pub struct PendingCreate {
     /// A `CreateNewFile` event was seen for the same Irp.
     pub new_file: bool,
     pub delete_on_close: bool,
+    /// The opener's call stack; the create is reported later, on another event.
+    pub stack: Option<Box<[u64]>>,
 }
 
 #[derive(Debug, Default)]

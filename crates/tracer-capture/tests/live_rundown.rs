@@ -107,3 +107,44 @@ fn keys_and_files_opened_before_the_trace_are_named() {
         show(Op::Write)
     );
 }
+
+/// `stacks`: a file operation carries user-mode frames named as `module+offset`.
+#[test]
+#[ignore = "needs an elevated terminal"]
+fn file_events_carry_named_stack_frames() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&events);
+    let cfg = CaptureConfig {
+        ops: vec![OpKind::Proc, OpKind::File],
+        procs: ProcFilter::new(&["cmd.exe"]),
+        stacks: true,
+        ..CaptureConfig::default()
+    };
+    let mut capture = Capture::start(cfg, Hooks::default(), move || {
+        (Box::new(Collect(sink)) as Box<dyn Sink>, ())
+    })
+    .expect("start (elevated?)");
+    let file = std::env::temp_dir().join(format!("spyglass-stack-{}.txt", std::process::id()));
+    Command::new("cmd")
+        .args(["/c", &format!("echo x > {}", file.display())])
+        .status()
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    capture.stop().unwrap();
+    let _ = std::fs::remove_file(&file);
+
+    let events = events.lock().unwrap();
+    let stacks: Vec<String> = events
+        .iter()
+        .filter_map(|e| e.detail.get("stack"))
+        .map(ToString::to_string)
+        .collect();
+    println!("{} of {} events have a stack", stacks.len(), events.len());
+    println!("first: {:?}", stacks.first());
+    assert!(
+        stacks
+            .iter()
+            .any(|s| s.to_ascii_lowercase().contains("ntdll.dll+")),
+        "no ntdll frame"
+    );
+}

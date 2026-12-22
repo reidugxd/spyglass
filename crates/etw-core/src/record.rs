@@ -1,16 +1,54 @@
 //! `OwnedEvent`: an event copied out of ETW's buffers so it can outlive the callback.
 
 use windows::Win32::System::Diagnostics::Etw::{
-    EVENT_HEADER, EVENT_HEADER_FLAG_32_BIT_HEADER, EVENT_HEADER_FLAG_64_BIT_HEADER, EVENT_RECORD,
+    EVENT_HEADER, EVENT_HEADER_EXT_TYPE_STACK_TRACE32, EVENT_HEADER_EXT_TYPE_STACK_TRACE64,
+    EVENT_HEADER_FLAG_32_BIT_HEADER, EVENT_HEADER_FLAG_64_BIT_HEADER, EVENT_RECORD,
 };
 use windows::core::GUID;
 
-/// Header plus a copy of the user data. Extended data (stacks, SIDs, ...) is not copied yet;
-/// the manifest-based kernel providers we use do not need it for decoding.
+/// Header plus a copy of the user data and, when the session asks for stacks, the call stack. Other
+/// extended data (SIDs, ...) is not copied: decoding does not need it.
 #[derive(Clone)]
 pub struct OwnedEvent {
     pub header: EVENT_HEADER,
     pub user_data: Vec<u8>,
+    /// Return addresses, innermost first (kernel frames included).
+    pub stack: Option<Box<[u64]>>,
+}
+
+/// The stack among an event's extended data: an 8-byte match id, then the addresses.
+fn stack_of(rec: &EVENT_RECORD) -> Option<Box<[u64]>> {
+    if rec.ExtendedDataCount == 0 || rec.ExtendedData.is_null() {
+        return None;
+    }
+    // SAFETY: ETW guarantees `ExtendedData` holds `ExtendedDataCount` items during the callback.
+    let items =
+        unsafe { std::slice::from_raw_parts(rec.ExtendedData, usize::from(rec.ExtendedDataCount)) };
+    for item in items {
+        let wide = match u32::from(item.ExtType) {
+            EVENT_HEADER_EXT_TYPE_STACK_TRACE64 => 8,
+            EVENT_HEADER_EXT_TYPE_STACK_TRACE32 => 4,
+            _ => continue,
+        };
+        if item.DataPtr == 0 || item.DataSize < 8 {
+            continue;
+        }
+        // SAFETY: the item points at `DataSize` readable bytes for the duration of the callback.
+        let data = unsafe {
+            std::slice::from_raw_parts(item.DataPtr as *const u8, usize::from(item.DataSize))
+        };
+        return Some(
+            data[8..]
+                .chunks_exact(wide)
+                .map(|c| {
+                    let mut a = [0u8; 8];
+                    a[..wide].copy_from_slice(c);
+                    u64::from_le_bytes(a)
+                })
+                .collect(),
+        );
+    }
+    None
 }
 
 impl OwnedEvent {
@@ -27,6 +65,7 @@ impl OwnedEvent {
         Self {
             header: rec.EventHeader,
             user_data,
+            stack: stack_of(rec),
         }
     }
 
@@ -46,6 +85,7 @@ impl OwnedEvent {
         Self {
             header,
             user_data: Vec::new(),
+            stack: None,
         }
     }
 
@@ -67,7 +107,8 @@ impl OwnedEvent {
 
     /// Bytes this event occupies while queued (see [`footprint_for`](Self::footprint_for)).
     pub fn footprint(&self) -> usize {
-        Self::footprint_for(self.user_data.len())
+        let stack = self.stack.as_ref().map_or(0, |s| size_of_val(&**s) + 16);
+        Self::footprint_for(self.user_data.len()) + stack
     }
 
     pub fn provider(&self) -> GUID {
@@ -139,6 +180,7 @@ mod tests {
             ..EVENT_HEADER::default()
         };
         OwnedEvent {
+            stack: None,
             header,
             user_data: vec![1, 2, 3],
         }
@@ -148,6 +190,27 @@ mod tests {
     fn pointer_size_follows_header_flags() {
         assert_eq!(ev(EVENT_HEADER_FLAG_32_BIT_HEADER as u16).pointer_size(), 4);
         assert_eq!(ev(EVENT_HEADER_FLAG_64_BIT_HEADER as u16).pointer_size(), 8);
+    }
+
+    #[test]
+    fn from_record_copies_the_stack_from_the_extended_data() {
+        use windows::Win32::System::Diagnostics::Etw::EVENT_HEADER_EXTENDED_DATA_ITEM;
+        // Match id, then two addresses.
+        let data: [u64; 3] = [0, 0x7ff6_0000_1234, 0xffff_f800_0000_0001];
+        let mut item = EVENT_HEADER_EXTENDED_DATA_ITEM {
+            ExtType: EVENT_HEADER_EXT_TYPE_STACK_TRACE64 as u16,
+            DataSize: size_of_val(&data) as u16,
+            DataPtr: data.as_ptr() as u64,
+            ..Default::default()
+        };
+        let rec = EVENT_RECORD {
+            ExtendedDataCount: 1,
+            ExtendedData: &mut item,
+            ..Default::default()
+        };
+        let owned = OwnedEvent::from_record(&rec);
+        assert_eq!(owned.stack.as_deref(), Some(&data[1..]));
+        assert!(owned.footprint() > OwnedEvent::footprint_for(0));
     }
 
     #[test]

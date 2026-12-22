@@ -2,6 +2,7 @@
 
 pub mod capped;
 pub mod file;
+pub mod modules;
 pub mod net;
 pub mod process;
 pub mod registry;
@@ -29,6 +30,8 @@ pub struct State {
     pub files: FileState,
     pub registry: KeyTable,
     pub net: net::NetState,
+    /// Loaded modules per process, to name stack frames (only fed when stacks are on).
+    pub modules: modules::Modules,
     /// SID of the user running spyglass: its hive is shown as `HKCU`.
     pub user_sid: Option<String>,
     /// Decode registry value data (`--reg-data`); off by default because traces can leak secrets.
@@ -53,6 +56,7 @@ impl State {
             },
             registry: KeyTable::new(cap),
             net: net::NetState::default(),
+            modules: modules::Modules::default(),
             user_sid: None,
             reg_data: false,
             queue: Vec::new(),
