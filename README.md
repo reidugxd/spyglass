@@ -77,7 +77,11 @@ cargo build --release
 
 ## Install
 
-`installer\package.ps1` builds `dist\spyglass-<version>-x64.zip`. Unpack it and, in an Administrator PowerShell, run `powershell -ExecutionPolicy Bypass -File .\install.ps1`: it copies the two programs to `C:\Program Files\Spyglass`, adds a Start menu entry and lists Spyglass under installed apps. Removing it from there (or `install.ps1 -Uninstall`) deletes only what it installed; your settings in `%APPDATA%\Spyglass` stay. The binaries are not code-signed, so SmartScreen may warn about a downloaded copy. There is no MSI and no winget package yet (winget needs a public download).
+**Setup wizard (recommended):** download `spyglass-<version>-setup-x64.exe` from [Releases](https://github.com/reidugxd/spyglass/releases) and run it. It installs both programs to `C:\Program Files\Spyglass`, adds a Start menu entry and, if you leave the box ticked, puts `spyglass` on PATH for every terminal. Uninstall it from Settings > Apps; that also stops a capture session left behind by a killed spyglass. Your settings in `%APPDATA%\Spyglass` stay. Silent install: `setup.exe /VERYSILENT /TASKS=addtopath`.
+
+**Portable zip:** `spyglass-<version>-x64.zip` holds the same two programs and `install.ps1` (in an Administrator PowerShell: `powershell -ExecutionPolicy Bypass -File .\install.ps1`, `-Uninstall` to remove). Check either download against `SHA256SUMS.txt`.
+
+The binaries are not code-signed, so SmartScreen may warn about a downloaded copy ("More info" > "Run anyway"). Build both yourself with `installer\package.ps1` (the setup needs Inno Setup 6: `winget install JRSoftware.InnoSetup`). There is no winget package yet.
 
 ## Call stacks
 
