@@ -50,7 +50,7 @@ Terminal output (`--json`):
 {"ts":"2026-12-13T11:31:02.123456Z","pid":1234,"tid":5678,"proc":"Discord.exe","kind":"file","op":"Write","path":"C:\\Users\\x\\AppData\\Roaming\\discord\\Local State","detail":{"offset":0,"size":4096},"unresolved":false}
 ```
 
-Full docs for every flag, the window and the terminal view follow below. The project brief and design notes are in [`CLAUDE.md`](CLAUDE.md) and [`docs/`](docs/).
+Download the setup wizard from [Releases](https://github.com/reidugxd/spyglass/releases) (what changed: [`CHANGELOG.md`](CHANGELOG.md)). Full docs for every flag, the window and the terminal view follow below. The project brief and design notes are in [`CLAUDE.md`](CLAUDE.md) and [`docs/`](docs/).
 
 ## Quick start
 
