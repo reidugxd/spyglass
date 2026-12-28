@@ -1,4 +1,4 @@
-//! The stable output model (CLAUDE.md 5.7). One `Event` serializes to one JSONL line.
+//! The stable output model. One `Event` serializes to one JSONL line.
 
 use etw_core::time::filetime_to_rfc3339;
 use serde::{Serialize, Serializer};

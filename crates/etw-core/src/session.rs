@@ -45,7 +45,7 @@ pub struct SessionConfig {
 }
 
 impl SessionConfig {
-    /// Defaults from CLAUDE.md 5.1: 64 KB buffers, min = 2 x CPUs, max = 4 x min, 1 s flush.
+    /// Defaults: 64 KB buffers, min = 2 x CPUs, max = 4 x min, 1 s flush.
     pub fn new(name: impl Into<String>) -> Self {
         let cpus = std::thread::available_parallelism()
             .map(|n| n.get() as u32)

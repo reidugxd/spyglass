@@ -50,7 +50,7 @@ Terminal output (`--json`):
 {"ts":"2026-12-13T11:31:02.123456Z","pid":1234,"tid":5678,"proc":"Discord.exe","kind":"file","op":"Write","path":"C:\\Users\\x\\AppData\\Roaming\\discord\\Local State","detail":{"offset":0,"size":4096},"unresolved":false}
 ```
 
-Download the setup wizard from [Releases](https://github.com/reidugxd/spyglass/releases) (what changed: [`CHANGELOG.md`](CHANGELOG.md)). Full docs for every flag, the window and the terminal view follow below. The project brief and design notes are in [`CLAUDE.md`](CLAUDE.md) and [`docs/`](docs/).
+Download the setup wizard from [Releases](https://github.com/reidugxd/spyglass/releases) (what changed: [`CHANGELOG.md`](CHANGELOG.md)). Full docs for every flag, the window and the terminal view follow below. Design notes are in [`docs/`](docs/).
 
 ## Quick start
 
@@ -234,7 +234,7 @@ cargo test -q --release -p tracer-engine --test decode_ceiling -- --ignored --no
 # benchmarks (elevated): see bench\README.md
 ```
 
-Documents: `CLAUDE.md` (brief and current state), `docs/ARCHITECTURE.md`, `docs/ETW-NOTES.md` (what was observed on this machine, with
+Documents: `docs/ARCHITECTURE.md`, `docs/ETW-NOTES.md` (what was observed on this machine, with
 numbers), `docs/BENCHMARKS.md`.
 
 ## Network (metadata only) and credits

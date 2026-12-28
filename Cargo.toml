@@ -60,4 +60,4 @@ tracing-subscriber = "0.3.23"
 lto = "fat"
 codegen-units = 1
 strip = true
-# panic stays "unwind": `abort` would skip Drop and leak the ETW session (see CLAUDE.md 5.1)
+# panic stays "unwind": `abort` would skip Drop and leak the ETW session

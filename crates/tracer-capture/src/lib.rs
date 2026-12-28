@@ -69,7 +69,7 @@ pub enum OpKind {
     Net,
 }
 
-/// How Kernel-File is enabled (see CLAUDE.md section 0: FILEIO always comes with an id filter).
+/// How Kernel-File is enabled (FILEIO always comes with an id filter, see docs/ETW-NOTES.md).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FileFilter {
     #[default]

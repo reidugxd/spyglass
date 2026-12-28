@@ -50,7 +50,7 @@ use std::time::Instant;
 /// A process is tracked when it matches `-p` (by PID or name) or, with `--children`, when its
 /// parent is tracked. The set is maintained from the Kernel-Process events and the startup
 /// snapshot, and it is what lets the worker skip TDH decoding for everybody else ("process
-/// filter before decoding", CLAUDE.md 5.8).
+/// filter before decoding").
 #[derive(Debug, Default)]
 pub struct ProcessScope {
     filter: ProcFilter,

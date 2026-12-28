@@ -1,4 +1,4 @@
-//! The process filter runs BEFORE TDH decoding (CLAUDE.md 5.8): events of known, unselected
+//! The process filter runs BEFORE TDH decoding: events of known, unselected
 //! processes are skipped without any decode work. Real TDH, hand-built payloads, no admin.
 
 use etw_core::provider::{KERNEL_FILE, KERNEL_PROCESS, KERNEL_REGISTRY};

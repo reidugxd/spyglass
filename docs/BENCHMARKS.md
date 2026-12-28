@@ -1,6 +1,6 @@
 # MORNING REPORT 2026-12-14 (overnight run, elevated, no git push)
 
-**Commits (master):** `d6470b0` M5.1 overnight results and instruments, `a928154` M6 live TUI, `185ef3e` CLAUDE.md status, `3a853fc` M6 code-review fixes, `13aa15d` M7 Step 0 spike.
+**Commits (master):** `d6470b0` M5.1 overnight results and instruments, `a928154` M6 live TUI, `185ef3e` status docs, `3a853fc` M6 code-review fixes, `13aa15d` M7 Step 0 spike.
 (`/code-review medium` ran once over M5.1+M6: 7 findings, 5 fixed, 2 documented as intended limits; not run on the throwaway spike.) Tests: fmt, clippy -D warnings and `cargo test --workspace` green; the admin live tests (M0-M4) passed before the runs; no `Spyglass-Trace` session left.
 
 **M5.1 gates:**
@@ -26,7 +26,7 @@ Every number below was produced by `bench\bench.ps1` (see `bench\README.md`) on 
 `bench/results/2026-12-13/` (stats files are scrubbed; raw JSONL traces were deleted after the numbers were extracted and are never
 committed). Rule: no number here that was not measured. Windows Defender and the normal background software were running; nothing was stopped,
 excluded or tuned. The machine was NOT a quiet lab machine: the ambient ETW rate while the desktop was "idle" was 11-30k events/s
-(the Claude Code session, Defender, svchost, browsers), several times higher than in the earlier M4 measurements (4-6k events/s).
+(the development session, Defender, svchost, browsers), several times higher than in the earlier M4 measurements (4-6k events/s).
 
 - machine: AMD Ryzen 9 3900XT 12-Core Processor, 12 cores / 24 threads, 31.9 GB RAM, Microsoft Windows 11 Pro build 26300
 - spyglass: commit 2246d81, release build, 1188 KB; rustc 1.98.1 (48a229cea 2026-09-01)
@@ -54,7 +54,7 @@ excluded or tuned. The machine was NOT a quiet lab machine: the ambient ETW rate
 | 2039 | 2045.1 | 1042.4 | 2045.1 |
 
 
-Reading it: the whole `spyglass -d 0` run (process creation to exit) has a median of 91.6 ms against the CLAUDE.md goal of 100 ms, but its p95 is
+Reading it: the whole `spyglass -d 0` run (process creation to exit) has a median of 91.6 ms against the project goal of 100 ms, but its p95 is
 122.6 ms and its max 190.4 ms, so **the goal is met by the median and not by the tail**. Earlier development batches with the same startup path (logs
 not kept) had medians of 77-78 ms; the spread between batches on this machine is real. Of the run, the process snapshot is about 39 ms (opening every
 process for its path and creation time), session start is 0.6 ms, and the rest (loader, runtime, elevation check, shutdown) is not split further. The time to the
@@ -187,7 +187,7 @@ Up to about 170k events/s (registry loops) no event was dropped, the queue peake
 - **typical** (all ops, JSON printed to a file): median 19.2 MB (16.7-22.6 MB over 5 runs);
 - **stress peak**: 30-44 MB (section 2), 43-97 MB in synthetic bursts of 150-220k events/s (section 4), 326.8 MB once (soak 1, unexplained).
 The <15 MB goal for idle/typical is **not met on this machine at its current ambient activity** (the working set AFTER the run, at exit, is 7.2-8.2 MB, and the earlier M4 runs at
-4-6k events/s peaked at 12.6-14.1 MB idle and 15.4-19.5 MB typical; the peak scales with the ambient event rate because it is set by queued bursts). The target in CLAUDE.md is unchanged.
+4-6k events/s peaked at 12.6-14.1 MB idle and 15.4-19.5 MB typical; the peak scales with the ambient event rate because it is set by queued bursts). The target is unchanged.
 
 ## 7. Synthetic decode ceiling (NOT a measurement of ETW or of a real workload)
 

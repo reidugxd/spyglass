@@ -4,7 +4,7 @@ Machine: Windows 11 Pro 10.0.26300 (26H2). Date: 2026-12-13.
 Sources: `logman query providers <name>` and `wevtutil gp <name> /ge:true /gm:true`.
 (In Git Bash set `MSYS_NO_PATHCONV=1` or `/ge` gets mangled into a path.)
 
-## Summary vs CLAUDE.md section 5.2
+## Summary vs the original provider plan
 
 All three GUIDs and all keyword masks in the table are **confirmed**. Corrections and
 additions are marked below.
@@ -56,7 +56,7 @@ so we receive Close without the flood. Also put a size cap on the FileObject map
 cannot grow it without bound.
 
 **Important finding (affects M2):** `Close` (14) is tagged *only* with FILEIO (0x20), not with
-CREATE/READ/WRITE. CLAUDE.md plans "Close removes the FileObject entry", and 5.2 says not to enable
+CREATE/READ/WRITE. The original plan was "Close removes the FileObject entry", and it said not to enable
 FILEIO by default. Both cannot hold literally. Options for M2: enable 0x20 together with an
 `EVENT_FILTER_TYPE_EVENT_ID` filter admitting only the IDs we need (12, 14, 15, 16, ...), or
 evict FileObject entries by LRU/age instead of Close. To be decided in M2.
@@ -137,7 +137,7 @@ Keywords: IPV4 0x10, IPV6 0x20. Confirmed GUID.
 **Provider setup.** Kernel-File is enabled with FILENAME|FILEIO|OP_END|CREATE|READ|WRITE|DELETE_PATH|RENAME_SETLINK_PATH|
 CREATE_NEW_FILE (0x1ff0) **plus an `EVENT_FILTER_TYPE_EVENT_ID` filter-in of ids 10, 11, 12, 14, 15, 16, 24, 26, 27, 28, 30**
 (`FILE_EVENT_IDS`). FILEIO (0x20) is the only keyword that carries Close (14) and OperationEnd (24); the id filter is what makes
-it affordable. This deliberately changes the table in CLAUDE.md 5.2 ("do not enable FILEIO by default"): FILEIO is never enabled
+it affordable. This deliberately changes the original plan ("do not enable FILEIO by default"): FILEIO is never enabled
 without the filter (a unit test enforces it).
 
 **Observed event order of a new file (same Irp throughout):** `Create(12)`, `OperationEnd(24)`, `CreateNewFile(30)`,
@@ -241,7 +241,7 @@ as it can, which is an extreme case):**
 So enabling the registry provider costs about 60 000 events/s under this workload; the decode thread (about 12 us per event in the debug
 build) cannot keep up and the bounded channel drops 6-17 % of the forwarded events (counted in `--stats`, never silent), while ETW itself
 lost nothing. Everything is decoded even when `-p` matches nothing, because the process filter currently runs after normalization.
-**Pushing the process filter before decoding (CLAUDE.md 5.8, milestone M4) is the fix**: registry and file events of other processes need
+**Pushing the process filter before decoding (milestone M4) is the fix**: registry and file events of other processes need
 no table state. Release-build numbers belong to M5; none of this is a claim about the release build.
 
 
@@ -301,7 +301,7 @@ bounded channel, same workload): 7-21 % drops, CPU 1.1-2.1 s, RAM about 40 MB; w
 145 MB. The byte-budget queue keeps the zero drops at 35-44 MB. ETW lost 0 events in every run. Not measured: a real `cargo build`
 workload, runs longer than 10 s, other machines (M5).
 
-**RAM, two numbers (CLAUDE.md M5 note: do not tune the target to fit).** Peak working set of the release build (sampled, 10 s runs):
+**RAM, two numbers (project rule: do not tune the target to fit).** Peak working set of the release build (sampled, 10 s runs):
 - idle (all ops enabled, nothing printed, `-p __none__`, desktop at rest, about 4 500 registry events/s): 14.1 / 12.6 MB
   (the working set at exit was 7.5-7.6 MB);
 - typical (all ops, JSON printed, desktop at rest, about 4 700-6 000 registry events/s): 16.1 / 15.4 MB (first round: 19.5 / 16.7 MB),
