@@ -1,16 +1,56 @@
+<div align="center">
+
 # Spyglass
 
-A driverless system tracer for Windows, written in Rust. It shows, live, what a program does: the files it opens, creates, reads,
-writes, renames and deletes, the registry keys it opens, creates, sets and deletes, the processes it starts and the DLLs it loads.
-It uses only ETW (Event Tracing for Windows) real-time sessions: no kernel driver to load, nothing to sign. **Observation only**: ETW
-cannot block anything and Spyglass does not pretend otherwise.
+**See what any Windows program does, live: files, registry, processes, DLLs and network. No kernel driver.**
 
-Status: **M5** done (processes, images, files and registry; filters applied before decoding; `--children`, `--path`, `--output`;
-measured in `docs/BENCHMARKS.md`); **M6** adds the live terminal view (`--tui`). Project brief and current state: `CLAUDE.md`.
+A driverless Process Monitor alternative for Windows, written in Rust. A scriptable CLI that streams JSONL, a live terminal view and a desktop window, all built on ETW (Event Tracing for Windows).
 
-> **Demo:** _placeholder - record a short GIF of `spyglass -p notepad.exe -o file` in Windows Terminal and save it as `docs/demo.gif`.
-> [OBS Studio](https://obsproject.com/) (window capture, then convert) or [ScreenToGif](https://www.screentogif.com/) both work; keep it
-> under ~10 s and 100 columns wide so the aligned, colored output is readable._
+[![CI](https://github.com/reidugxd/spyglass/actions/workflows/ci.yml/badge.svg)](https://github.com/reidugxd/spyglass/actions/workflows/ci.yml)
+![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D4)
+![Language: Rust](https://img.shields.io/badge/language-Rust-B7410E)
+![License: MIT or Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)
+
+<img src="docs/images/hero.png" alt="The Spyglass window tracing two programs: a heat strip of activity per program over the last minute, then a live table of file, registry, process and DLL events with their results" width="900">
+
+<sub>Demo data. The user name in every path is "someone".</sub>
+
+</div>
+
+## Why Spyglass
+
+- **No driver.** It uses ETW real-time sessions that Windows already has. There is nothing to install in the kernel and nothing to sign, so it cannot break HVCI. It runs its own private session, not the shared NT Kernel Logger that other tools compete for.
+- **Filtered at the source.** Providers, keywords and event IDs are set in the ETW session, and other processes are dropped before decoding. You pay only for what you watch.
+- **Built for scripts.** One JSON object per line, so it pipes into `jq`, CI logs or a file for long hunts. Exit codes are documented.
+- **Honest output.** Failed operations are shown with their NTSTATUS. A path that cannot be known is marked `unresolved`, never guessed.
+- **Fast, and measured.** A full CLI run starts and stops in about 92 ms (median of 30 runs). The registry stress test had 0 dropped events at about 60k events/s. The window idles at 0 % CPU, and its 99th-percentile frame CPU time is 5 ms at 50k events/s with the default glass look (the target is 8 ms). Method and raw numbers are in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
+- **Readable for non-experts.** Simple mode uses plain sentences ("Wrote to file", "Not found"). It also has behavior alerts mapped to MITRE ATT&CK, a per-program Internet view, and a camera and microphone watcher. A "Check an app" report lists what is worth a look, without safe or unsafe verdicts.
+
+Observation only: ETW cannot block anything, and Spyglass does not pretend it can.
+
+## What people use it for
+
+- What did this installer change? `spyglass -p setup.exe --children --output install.jsonl`
+- Why does this app fail to start? `spyglass -p app.exe --filter "!fail"` shows every failed open, with its status.
+- Which program keeps writing to my disk, and which servers does it talk to?
+- Malware triage and threat hunting in a VM: process trees, Run keys, Defender exclusions, DLLs loaded from user folders.
+- Teaching Windows internals: watch what a program really does, live.
+
+## Gallery
+
+| Simple mode | Internet, per program |
+|---|---|
+| <img src="docs/images/simple.png" alt="Simple mode: plain sentences such as Wrote to file and Loaded library, with Not found results" width="440"> | <img src="docs/images/internet.png" alt="Internet window: domain, country, network owner, bytes sent and received per program" width="440"> |
+| **Behavior alerts (MITRE ATT&CK)** | **"Check an app" report** |
+| <img src="docs/images/alerts.png" alt="Alerts window: a high alert for a Defender exclusion change, a medium one for a new Run key, a low one for a first internet connection" width="440"> | <img src="docs/images/report.png" alt="Report card: Worth a look items, files read and written by folder, settings changed, programs started" width="440"> |
+
+Terminal output (`--json`):
+
+```json
+{"ts":"2026-12-13T11:31:02.123456Z","pid":1234,"tid":5678,"proc":"Discord.exe","kind":"file","op":"Write","path":"C:\\Users\\x\\AppData\\Roaming\\discord\\Local State","detail":{"offset":0,"size":4096},"unresolved":false}
+```
+
+Full docs for every flag, the window and the terminal view follow below. The project brief and design notes are in [`CLAUDE.md`](CLAUDE.md) and [`docs/`](docs/).
 
 ## Quick start
 
@@ -33,7 +73,7 @@ cargo build --release
   Start events name the process of every other event).
 - Exit codes: 0 ok, 1 error (also when the session is stopped by someone else, or an output write fails), 2 not elevated, 101 panic.
   Closing stdout (`| head`, `jq` exits) is a normal stop.
-- The ETW session (`Spyglass-Trace`) is always stopped on exit, Ctrl+C, console close and panic. `logman query -ets` shows nothing afterwards.
+- The ETW session (`Spyglass-Trace-<pid>`) is always stopped on exit, Ctrl+C, console close and panic. `logman query -ets` shows nothing afterwards.
 
 ## Install
 
@@ -126,10 +166,12 @@ nothing below about Procmon is a measurement; it is a description of design diff
 | output | headless-first JSONL, pipes to `jq`, CI-friendly; aligned colored lines on a TTY | GUI, rich filtering, saved logs |
 | filtering | at capture: provider/keyword/event-id at the source, process filter before decoding | in the tool |
 | blocking | no (observation only) | no (observation only) |
-| size | one ~1.2 MB executable | GUI application |
+| size | a ~12 MB CLI (the offline IP-to-country data is embedded) and a ~20 MB window | GUI application |
 | file / registry coverage | a narrow set: open/create (with NTSTATUS), read, write, rename, delete; registry create/open/set/delete (no queries, no enumeration) | a much wider set of operations, with a result for each |
 | registry data | **not available on this Windows build** (the kernel supplies none through ETW); only value type and size | shows value data |
-| call stacks, network, thread profiling, boot logging | not implemented | yes |
+| call stacks | user-mode frames as `module+offset` (`--stacks`), but not for reads and writes; no symbols | yes, with symbols |
+| network | connections and bytes per program, with domain and country (metadata only) | yes |
+| thread profiling, boot logging | not implemented | yes |
 | objects opened before tracing | with `--proc`, the keys and files the program already had open are named from a handle snapshot; otherwise, or for anything it has no name for, reported `unresolved` | names resolved by the driver |
 
 Choose Procmon for deep interactive investigation; choose Spyglass when you want a scriptable, driverless, low-overhead stream
@@ -212,3 +254,13 @@ Authenticode signer (Microsoft lowers it one level, unsigned raises it); the CLI
 On Windows 11 the window uses a system backdrop (Mica by default) behind translucent navy panels. Tools > Glass: Auto follows
 Windows ("Transparency effects" and battery saver), On forces it, Off uses the solid navy theme (applies at the next start). Older
 Windows builds fall back to the solid theme silently. Details and the contrast rules: `docs/THEME.md`.
+
+## Feedback and contributing
+
+Bug reports, Windows builds where an event looks wrong, and ideas are welcome as [issues](https://github.com/reidugxd/spyglass/issues). Before a larger change, open an issue first; `docs/ARCHITECTURE.md` explains the crates. CI runs `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`.
+
+If Spyglass saved you a trip to Procmon, a star helps other people find it.
+
+## License
+
+Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option. The bundled DB-IP Lite data is CC BY 4.0 (see "Network" above).
